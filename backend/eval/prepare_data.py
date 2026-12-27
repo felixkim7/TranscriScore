@@ -1,7 +1,8 @@
 """Build the test clips that eval/score.py uses. Run once per computer.
 
 Usage (from backend/):
-    venv/Scripts/python.exe eval/prepare_data.py
+    venv/Scripts/python.exe eval/prepare_data.py [clip ...]
+    EVAL_CLIPS=clips_test.json venv/Scripts/python.exe eval/prepare_data.py    # the held-out clips
 
 Downloads the ASAP dataset (about 60 MB: scores, performances, beat labels) and, for
 each clip in clips.json, only the first ~45 seconds of the matching MAESTRO piano
@@ -17,6 +18,7 @@ import csv
 import io
 import json
 import shutil
+import sys
 import urllib.request
 import wave
 import zipfile
@@ -95,9 +97,6 @@ def prepare_asap_clip(clip: str, spec: dict, maestro) -> None:
     row = next(
         r for r in csv.DictReader(open(ASAP / "metadata.csv", encoding="utf8")) if r["midi_performance"] == spec["asap"]
     )
-    if row["start"]:
-        raise SystemExit(f"{clip}: starts partway through its recording; pick another performance")
-
     downbeats, bars = labels["performance_downbeats"], labels["downbeats_score_map"]
     last = max(i for i, t in enumerate(downbeats) if t <= MAX_SECONDS)
     if bars[: last + 1] != list(range(bars[0], bars[0] + last + 1)):
@@ -141,6 +140,12 @@ def prepare_asap_clip(clip: str, spec: dict, maestro) -> None:
             rate, channels, width = audio.getframerate(), audio.getnchannels(), audio.getsampwidth()
             if width != 2:
                 raise SystemExit(f"{clip}: expected 16-bit audio, got {8 * width}-bit")
+            # A later movement starts partway through its recording. ASAP's README says its time 0 is
+            # at "start", but there "start" is the first note, which ASAP puts at 0.5 s. (Checked
+            # against the audio: all of these were 0.5 s off without this, and none of the others.)
+            skip = int((float(row["start"]) - 0.5) * rate) if row["start"] else 0
+            while skip:
+                skip -= len(audio.readframes(min(skip, 60 * rate))) // (width * channels)
             samples = np.frombuffer(audio.readframes(int(end * rate)), dtype="<i2").reshape(-1, channels)
         sf.write(str(folder / "audio.wav"), samples, rate)
     (folder / "reference.json").write_text(json.dumps({"sheet": sheet, "played": played}))
@@ -176,7 +181,8 @@ def main() -> None:
             opened.append(zipfile.ZipFile(io.BufferedReader(HttpFile(MAESTRO_URL), buffer_size=4 << 20)))
         return opened[0]
 
-    for clip, spec in clips.items():
+    for clip in sys.argv[1:] or clips:
+        spec = clips[clip]
         if "asap" in spec:
             prepare_asap_clip(clip, spec, maestro)
         else:

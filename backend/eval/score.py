@@ -7,6 +7,9 @@ Usage (from backend/, always with the venv's python):
     venv/Scripts/python.exe eval/score.py --save FILE.json   # also save the numbers
     venv/Scripts/python.exe eval/score.py --compare eval/baseline.json
     venv/Scripts/python.exe eval/score.py --check            # self-test of the metrics
+    EVAL_CLIPS=clips_test.json venv/Scripts/python.exe eval/score.py ...    # the held-out clips instead
+
+clips_test.json is the final exam: use it to confirm a decision, not while developing.
 
 A prediction is DIR/<clip>.mid (played notes, in seconds) and DIR/<clip>.musicxml
 (the final sheet). Either may be missing; its columns are then left blank.
@@ -18,6 +21,9 @@ Columns, each one stricter about a different thing:
             beat and a doubled/halved tempo, which are quick to fix by hand.
     bar     ...and also in the right bar: needs the right time signature and downbeat
     length  of the notes that got "beat" right, how many have the right written length
+    passage like "beat", but every 4 bars may line up on their own. One dropped beat ruins "beat"
+            for the rest of the piece and "passage" only where it happens, so a low "beat" with a
+            high "passage" means the bars slip, not that the rhythm is wrong.
 
 Notes are read from the finished MusicXML, not from the quantizer's JSON, so damage
 done while building the sheet (e.g. a held note cut into repeated notes) counts.
@@ -27,6 +33,7 @@ Run eval/prepare_data.py once first to build the test clips.
 
 import argparse
 import json
+import os
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -36,14 +43,15 @@ import numpy as np
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
 
-CLIPS_JSON = Path(__file__).with_name("clips.json")
+CLIPS_JSON = Path(__file__).with_name(os.environ.get("EVAL_CLIPS", "clips.json"))
 CLIPS_DIR = BACKEND / "storage" / "datasets" / "clips"
 APP_OUTPUT_DIR = BACKEND / "storage" / "eval" / "app"
-COLUMNS = ("notes", "+end", "beat", "bar", "length")
+COLUMNS = ("notes", "+end", "beat", "bar", "length", "passage")
 
 GRID = 0.125  # quarter notes; positions are compared on a 32nd-note grid
 SCALES = (1.0, 0.5, 2.0, 2 / 3, 1.5)  # tempo misreadings forgiven by "beat" and "bar"
 MAX_SHIFT_BARS = 3
+PASSAGE_BARS = 4
 
 
 def bar_length(time_signature: str) -> float:
@@ -109,26 +117,55 @@ def _slots(positions, pitches, bar=None) -> list:
     return list(zip((steps // per_bar).tolist(), (steps % per_bar).tolist(), pitches))
 
 
+def _beat_shifts(meter: str) -> list:
+    """Whole-beat shifts to try, in quarter notes. In 6/8 and the like a beat is a dotted note."""
+    top, bottom = map(int, meter.split("/"))
+    reach = int(MAX_SHIFT_BARS * bar_length(meter) + 3)
+    shifts = set(range(-reach, reach + 1))
+    if top % 3 == 0 and bottom >= 8:
+        beat = 12.0 / bottom
+        shifts |= {i * beat for i in range(-int(reach / beat), int(reach / beat) + 1)}
+    return sorted(shifts)
+
+
+def _passages_matched(ref_pos, ref_pitch, ref_bar, est_pos, est_pitch) -> int:
+    """Notes matched when each PASSAGE_BARS bars of the reference may have their own shift (16th steps)."""
+    keys = lambda positions, pitches: np.floor(positions / GRID + 0.5).astype(int) * 128 + np.asarray(pitches)
+    ref, est = keys(ref_pos, ref_pitch), keys(est_pos, est_pitch)
+    passage = np.maximum(np.floor(ref_pos / ref_bar + 1e-6), 0) // PASSAGE_BARS
+    reach = int((MAX_SHIFT_BARS * ref_bar + 3) / 0.25)
+    matched, last = 0, 0
+    for number in np.unique(passage):
+        here = ref[passage == number]
+        # Search around the previous passage, since slips add up. On a tie, stay in step with it.
+        shifts = sorted(range(last - reach, last + reach + 1), key=lambda s: abs(s - last))
+        last = max(shifts, key=lambda s: int(np.isin(here, est + s * 256).sum()))  # 256 = one 16th in keys
+        used = np.isin(est + last * 256, here)
+        matched += len(np.intersect1d(here, est[used] + last * 256))
+        est = est[~used]  # a note of the sheet can't count for two passages
+    return matched
+
+
 def score_sheet(reference: dict, estimate: dict) -> dict:
-    """Compare two read_score() results; returns beat, bar and length scores."""
+    """Compare two read_score() results; returns beat, bar, length and passage scores."""
     ref, est = reference["notes"], estimate["notes"]
     if not ref or not est:
-        return {"beat": 0.0, "bar": 0.0, "length": 0.0}
+        return {"beat": 0.0, "bar": 0.0, "length": 0.0, "passage": 0.0}
     ref_pos, est_pos = np.array([n[0] for n in ref]), np.array([n[0] for n in est])
     ref_pitch, est_pitch = [n[1] for n in ref], [n[1] for n in est]
     ref_bar, est_bar = bar_length(reference["meter"]), bar_length(estimate["meter"])
 
     beat_slots, bar_slots = Counter(_slots(ref_pos, ref_pitch)), Counter(_slots(ref_pos, ref_pitch, ref_bar))
-    best_beat, best_bar = (-1, None), 0
+    best_beat, best_bar, best_passages = (-1, None), 0, 0
     for scale in SCALES:
-        reach = int(MAX_SHIFT_BARS * ref_bar + 3)
-        for shift in range(-reach, reach + 1):
+        for shift in _beat_shifts(reference["meter"]):
             found = Counter(_slots(est_pos * scale + shift, est_pitch))
             best_beat = max(best_beat, (sum((beat_slots & found).values()), (scale, shift)), key=lambda x: x[0])
         # Only whole-bar shifts here: moving by single beats would hide a wrong downbeat.
         for bars in range(-MAX_SHIFT_BARS, MAX_SHIFT_BARS + 1):
             found = Counter(_slots(est_pos * scale + bars * est_bar * scale, est_pitch, est_bar))
             best_bar = max(best_bar, sum((bar_slots & found).values()))
+        best_passages = max(best_passages, _passages_matched(ref_pos, ref_pitch, ref_bar, est_pos * scale, est_pitch))
 
     matched, (scale, shift) = best_beat
     ref_lengths = defaultdict(list)
@@ -142,6 +179,7 @@ def score_sheet(reference: dict, estimate: dict) -> dict:
         "beat": f1(matched, len(ref), len(est)),
         "bar": f1(best_bar, len(ref), len(est)),
         "length": 100.0 * right / matched if matched else 0.0,
+        "passage": f1(best_passages, len(ref), len(est)),
     }
 
 
@@ -220,10 +258,10 @@ def check() -> None:
     tune = [[i * 0.5, 60 + (i * 5) % 12, 0.5] for i in range(48)]
     ref = {"meter": "4/4", "notes": tune}
 
-    def got(notes, meter="4/4"):
+    def got(notes, meter="4/4", ref=ref):
         return {k: round(v) for k, v in score_sheet(ref, {"meter": meter, "notes": notes}).items()}
 
-    assert got(tune) == {"beat": 100, "bar": 100, "length": 100}
+    assert got(tune) == {"beat": 100, "bar": 100, "length": 100, "passage": 100}
     doubled = got([[s * 2, p, l * 2] for s, p, l in tune])
     assert doubled["beat"] == 100 and doubled["length"] == 100, doubled
     late = got([[s + 1, p, l] for s, p, l in tune])
@@ -231,7 +269,17 @@ def check() -> None:
     waltz = got(tune, "3/4")
     assert waltz["beat"] == 100 and waltz["bar"] < 50, waltz
     short = got([[s, p, l / 2] for s, p, l in tune])
-    assert short == {"beat": 100, "bar": 100, "length": 0}, short
+    assert short == {"beat": 100, "bar": 100, "length": 0, "passage": 100}, short
+    late = got([[s + 1.5, p, l] for s, p, l in tune], "6/8", {"meter": "6/8", "notes": tune})
+    assert late["beat"] == 100 and late["bar"] < 50, late  # one 6/8 beat late
+    rng = np.random.default_rng(0)
+    long = [[i * 0.5, int(p), 0.5] for i, p in enumerate(rng.integers(50, 80, 192))]  # 24 bars
+    slipped = got([[s - 1 if s >= 50 else s, p, l] for s, p, l in long if not 49 <= s < 50], ref={"meter": "4/4", "notes": long})
+    assert slipped["beat"] < 60 and slipped["passage"] > 90, slipped  # one beat lost halfway
+    lost = [[s - 8 * (s // 24), p, l] for s, p, l in long if s % 24 < 16]  # 8 beats lost after every 4 bars
+    assert got(lost, ref={"meter": "4/4", "notes": [n for n in long if n[0] % 24 < 16]})["passage"] > 80
+    half = got(long[:96] , ref={"meter": "4/4", "notes": long[:96] + [[s + 48, p, l] for s, p, l in long[:96]]})
+    assert half["passage"] == 67, half  # playing it once doesn't count for the repeat
     extra = got(tune + [[s, p + 1, l] for s, p, l in tune])
     assert extra["beat"] == 67, extra
     played = [[i * 0.5, i * 0.5 + 0.4, 60 + i % 12] for i in range(20)]
