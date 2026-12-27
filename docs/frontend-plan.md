@@ -1,7 +1,7 @@
 # Frontend Plan
 
 Step 9, now unblocked — step 8 (FastAPI routes) is done and verified end-to-end
-against a real running server (see `CLAUDE.md`'s Quality backlog and `README.md`'s
+against a real running server (see `docs/worklog.md` and `README.md`'s
 "Running the server" section for the actual API shape, request/response examples,
 and a `curl` walkthrough). `frontend/` is scaffolded (Vite + React 19 + TypeScript,
 `react-router-dom` installed) with a shared typed API client already in place at
@@ -172,6 +172,6 @@ the CLI script and the FastAPI async job API) runs the full chain: Demucs
 separation → classification verification → transcription → quantization → tempo
 reconciliation → per-stem MusicXML (written to `storage/musicxml/stems/` for
 inspection) → one combined multi-part MusicXML/MSCZ for all stems together. See
-`CLAUDE.md`'s Quality backlog for the full history of bugs found and fixed along
+`docs/worklog.md` for the full history of bugs found and fixed along
 the way. The multi-stem end-to-end milestone is done, and it's now reachable over
 HTTP via `POST /upload` — not just the CLI script.
