@@ -4,6 +4,24 @@ What was done, why, and how it was checked. Moved out of `CLAUDE.md` so that fil
 short enough to load every session. Open items stay in `CLAUDE.md`'s Quality backlog.
 Newest entry first; everything from "Moved from CLAUDE.md" down is the original text, unchanged.
 
+## 2026-12-27: Compared three pretrained models, app unchanged
+
+Scored Transkun (notes), Beat This! (beats) and Rubato (audio straight to MusicXML) against today's
+app, on the six clips and on 30 new held-out ones (`eval/clips_test.json`). Averages over the 30:
+
+| | notes | beat | length |
+|---|---|---|---|
+| app today | 77.6 | 23.2 | 27.1 |
+| Transkun | 99.1 | 25.6 | 37.5 |
+| Beat This! | 77.6 | 34.6 | 31.3 |
+| Rubato | 97.5 | 46.9 | 85.3 |
+
+Transkun passed its criteria on both sets and Beat This! failed on both. Rubato made the best sheets
+but missed two criteria on the 30 clips, and its licence is AGPL-3.0, so the user still has to decide.
+Found on the way: the quantizer drops notes that round to zero length, which hides most of Transkun's
+gain. Also fixed how `eval/score.py` lines up 6/8 pieces and added a `passage` column; the app's own
+scores didn't move. Criteria, verdicts and caveats: `docs/experiments/2026-12-27-model-comparison.md`.
+
 ## 2026-12-27: Held notes are tied, repeated notes are kept
 
 `musicxml_service.py` struck a held note again wherever another note started or stopped, and merged

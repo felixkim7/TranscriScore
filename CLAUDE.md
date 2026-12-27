@@ -197,6 +197,8 @@ Check any change to transcription, quantization or notation with `backend/eval/s
 - [ ] **Beat tracking fails on expressive playing** (rubato), so the whole sheet is misplaced.
 - [ ] **Time signature is always 4/4**, so the bars are wrong for 3/4, 6/8, etc.
 - [ ] **Note ends are unreliable** in Basic Pitch's output, so written lengths are too.
+- [ ] The quantizer drops notes whose start and end round to the same 16th. Harmless with Basic Pitch's
+      long notes, but it loses many of Transkun's, so fix it before switching.
 - [ ] Q3. **Export quality** - PDF/PNG/SVG alongside MSCZ (same `export_service.py` pattern),
       clearer errors if MuseScore CLI fails or isn't at `MUSESCORE_PATH`, cleanup of
       intermediate files.
