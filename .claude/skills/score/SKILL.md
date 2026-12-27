@@ -19,7 +19,6 @@ venv/Scripts/python.exe eval/score.py --compare eval/baseline.json
   scorer uses others.
 - Final exam, before adopting something: put `EVAL_CLIPS=clips_test.json` in front and compare with
   `eval/baseline_test.json` (5 other clips). Don't use it while developing, or it stops being a fair test.
-- Two clips lists changed on 2026-12-27, so the baseline files may still hold songs that are no longer in them.
 - After editing `score.py` itself: `venv/Scripts/python.exe eval/score.py --check`.
 
 ## Reading the table

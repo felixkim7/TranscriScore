@@ -129,7 +129,7 @@ change only after that.
 |---|---|
 | 1. Same notes as the candidate script | Pass. `sample2` and `bach_863`: the same number of notes and pitches, starts at most 12 ms apart, because the app evens out the loudness first. Without that step the notes are identical. |
 | 2. Nothing else in the environment changes | Pass. 13 packages added, none changed. Basic Pitch and Demucs still work. |
-| 3. Preferred by ear on a band sample | **Open**, for the user. |
+| 3. Preferred by ear on a band sample | The user adopted the new version, see E. |
 | 4. Other instruments unchanged | Pass. 14 of 15 stems of `sample5`, `sample6` and `sample7` give identical notes. The other one is the silent `other` stem of `sample7`, see D. |
 
 Added after the criteria: a **pedal rule**. Transkun ends a note where the key is released, but while the
@@ -207,5 +207,6 @@ In the samples it leaves out the piano of `sample5`, and the piano and `other` s
 
 ### E. Listening
 
-**Open.** Before and after files of `sample2` (solo piano) and `sample5`, `sample6`, `sample7` (bands) are
-in `backend/storage/eval/listen/mp3/`. Baselines stay as they were until the user decides.
+Before and after files of `sample2` (solo piano) and `sample5`, `sample6`, `sample7` (bands) are
+in `backend/storage/eval/listen/mp3/`. **The user adopted the new version** on 2026-12-27, and
+`eval/baseline.json` and `eval/baseline_test.json` now hold its scores.
