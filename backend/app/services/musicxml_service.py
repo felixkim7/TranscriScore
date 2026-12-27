@@ -2,7 +2,7 @@ import math
 from pathlib import Path
 from typing import List, NamedTuple, Optional
 
-from music21 import chord, clef, duration, instrument, key, layout, metadata, meter, note, percussion, stream, tempo
+from music21 import chord, clef, duration, instrument, key, layout, metadata, meter, note, percussion, stream, tempo, tie
 
 from app.config.settings import MUSICXML_DIR, MUSICXML_STEMS_DIR, stem_output_dir
 from app.schemas.transcription import QuantizationResult
@@ -66,6 +66,7 @@ class Segment(NamedTuple):
     start_beat: float
     end_beat: float
     pitches: List[int]  # empty list = rest
+    held: List[int] = []  # the pitches still sounding from the segment before, not struck here
 
 
 def run(result: QuantizationResult, output_name: str, title: Optional[str] = None) -> Path:
@@ -326,8 +327,11 @@ def _sweep_line_segments(notes) -> List[Segment]:
     """Collapse overlapping notes into a single timeline of non-overlapping chords.
 
     Every onset/offset becomes a boundary point; between consecutive boundaries the
-    set of sounding pitches is constant. Adjacent boundaries with an identical pitch
-    set are merged so a single sustained note/chord isn't split into many tied pieces.
+    set of sounding pitches is constant. Each segment also records which of its pitches
+    are held over from the one before, so they can be tied instead of struck again.
+    Adjacent segments with an identical pitch set are merged so a single sustained
+    note/chord isn't split into many tied pieces - but only if nothing was struck
+    between them, or a repeated note would turn into one long one.
     """
     if not notes:
         return []
@@ -337,13 +341,13 @@ def _sweep_line_segments(notes) -> List[Segment]:
     raw_segments: List[Segment] = []
     for start, end in zip(boundaries, boundaries[1:]):
         sounding = sorted({n.pitch for n in notes if n.onset_beat <= start and n.offset_beat >= end})
-        raw_segments.append(Segment(start, end, sounding))
+        struck = {n.pitch for n in notes if n.onset_beat == start}
+        raw_segments.append(Segment(start, end, sounding, [p for p in sounding if p not in struck]))
 
     merged: List[Segment] = []
     for seg in raw_segments:
-        if merged and merged[-1].pitches == seg.pitches:
-            prev = merged.pop()
-            merged.append(Segment(prev.start_beat, seg.end_beat, seg.pitches))
+        if merged and merged[-1].pitches == seg.pitches == seg.held:
+            merged[-1] = merged[-1]._replace(end_beat=seg.end_beat)
         else:
             merged.append(seg)
 
@@ -500,36 +504,41 @@ def _build_staff_part(
     part.append(meter.TimeSignature(time_signature))
     part.append(tempo.MetronomeMark(number=round(tempo_bpm)))
 
-    cursor = 0.0
+    # A segment (note, chord, or rest) longer than MAX_DURATION_BEATS must be split into
+    # multiple consecutive pieces, not just truncated to one MAX_DURATION_BEATS-long
+    # element: that silently drops real transcribed content, or, for the trailing padding
+    # rest added by _pad_to_end_beat (see build_score()), leaves the part short of the
+    # combined score's total length, which MuseScore hard-rejects as an "Incomplete
+    # measure" in every part after the first that ran out of appended elements.
+    pieces = []
     for seg in segments:
-        if seg.start_beat > cursor:
-            part.append(note.Rest(duration=duration.Duration(quarterLength=seg.start_beat - cursor)))
+        start, held = seg.start_beat, seg.held
+        while seg.end_beat - start > 1e-9:
+            end = min(seg.end_beat, start + MAX_DURATION_BEATS)
+            pieces.append(Segment(start, end, seg.pitches, held))
+            start, held = end, seg.pitches
 
-        # A segment (note, chord, or rest) longer than MAX_DURATION_BEATS must be
-        # split into multiple consecutive elements, not just truncated to one
-        # MAX_DURATION_BEATS-long element — appending only the capped element while
-        # still advancing the cursor by the segment's FULL length silently drops the
-        # remainder from the part entirely. For notes/chords this discards real
-        # transcribed content; for the trailing padding rest added by _pad_to_end_beat
-        # (see build_score()) it leaves the part short of the combined score's total
-        # length, which MuseScore hard-rejects as an "Incomplete measure" in every
-        # part after the first that ran out of appended elements.
-        remaining = seg.end_beat - seg.start_beat
-        while remaining > 1e-9:
-            span = min(remaining, MAX_DURATION_BEATS)
-            note_duration = duration.Duration(quarterLength=span)
+    cursor = 0.0
+    for piece, following in zip(pieces, pieces[1:] + [None]):
+        if piece.start_beat > cursor:
+            part.append(note.Rest(duration=duration.Duration(quarterLength=piece.start_beat - cursor)))
 
-            if not seg.pitches:
-                element = note.Rest(duration=note_duration)
-            elif len(seg.pitches) == 1:
-                element = note.Note(seg.pitches[0], duration=note_duration)
-            else:
-                element = chord.Chord(seg.pitches, duration=note_duration)
-            part.append(element)
+        length = piece.end_beat - piece.start_beat
+        notes = []
+        for pitch in piece.pitches:
+            n = note.Note(pitch, quarterLength=length)
+            from_before, into_next = pitch in piece.held, following is not None and pitch in following.held
+            if from_before or into_next:
+                n.tie = tie.Tie("continue" if from_before and into_next else "stop" if from_before else "start")
+            notes.append(n)
 
-            remaining -= span
-
-        cursor = seg.end_beat
+        if not notes:
+            part.append(note.Rest(quarterLength=length))
+        elif len(notes) == 1:
+            part.append(notes[0])
+        else:
+            part.append(chord.Chord(notes, quarterLength=length))
+        cursor = piece.end_beat
 
     part = part.makeMeasures()
     # A note/chord's cumulative beat position can land anywhere relative to measure
@@ -592,7 +601,8 @@ def _build_percussion_part(
         if seg.start_beat > cursor:
             part.append(note.Rest(duration=duration.Duration(quarterLength=seg.start_beat - cursor)))
 
-        drum_pitches = _drum_voices_present(seg.pitches)
+        # A drum hit doesn't sustain, so a held-over one is not written again (or tied).
+        drum_pitches = _drum_voices_present([p for p in seg.pitches if p not in seg.held])
 
         # Same over-length splitting as _build_staff_part() — see that function's
         # comment for why this matters (silently-dropped content / MuseScore
