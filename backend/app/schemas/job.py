@@ -98,11 +98,13 @@ class Job(BaseModel):
     # during phase 1 (see pipeline_service.run_until_separation()'s
     # SeparationPhaseResult) — the fullest, most reliable single signal, same
     # reasoning as run_final_phase()'s reference-tempo reconciliation, just run
-    # earlier. Populated as soon as separation finishes; NOT currently consumed
-    # by transcription/quantization anywhere — detected and persisted for later
-    # use, per explicit instruction not to wire it in yet.
+    # earlier. Populated as soon as separation finishes; every stem is
+    # quantized against it in the final phase.
     reference_tempo_bpm: Optional[float] = None
     reference_beat_times: Optional[List[float]] = None
+    # One per beat: how much it sounds like the first beat of a bar (see beat_service.py). The final phase needs
+    # it together with the notes to place the bar lines. None on older jobs, which then stay in 4/4 as before.
+    reference_first_beat_scores: Optional[List[float]] = None
 
     # Set from POST /upload's form fields (see app/api/upload.py) when the
     # user indicates this recording has only one instrument/voice, so Demucs

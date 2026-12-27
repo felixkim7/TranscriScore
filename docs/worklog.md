@@ -4,6 +4,28 @@ What was done, why, and how it was checked. Moved out of `CLAUDE.md` so that fil
 short enough to load every session. Open items stay in `CLAUDE.md`'s Quality backlog.
 Newest entry first; everything from "Moved from CLAUDE.md" down is the original text, unchanged.
 
+## 2026-12-27: Transkun for piano, and bars that don't slip
+
+- **Piano notes** now come from Transkun (`piano_transcription_service.py`). Other instruments stay with
+  Basic Pitch. Notes held by the pedal are written longer.
+- **Beats, bar lines and time signature** come from `beat_service.py`: Beat This! listens, then one search
+  over the whole song finds a steady beat, one time signature and one first beat. Replaces librosa's
+  beats and the fixed 4/4. Jobs saved before this keep the old behaviour.
+- **Short notes** that round to nothing are written as a 16th instead of dropped.
+- **Stems without an instrument** (40 dB below the song) are left out, so their noise no longer becomes notes.
+- **Test songs** now include pop, rock, folk and metal with several instruments: 5 for development and 5
+  for the final check, run once:
+
+| | notes | +end | beat | bar | length |
+|---|---|---|---|---|---|
+| app before | 43.9 | 17.2 | 21.0 | 16.5 | 25.9 |
+| app now | 50.2 | 28.1 | 55.6 | 40.9 | 47.9 |
+
+Two of the criteria on the development songs failed, both because the bars still slip once in a Bach prelude in 6/8,
+and one final-check criterion can be read either way. The user saw this and chose to adopt it. Adds
+`transkun` and `beat-this` to `requirements.txt`, and an 81 MB model downloaded on first use. Details:
+`docs/experiments/2026-12-27-transkun-and-steady-bars.md`.
+
 ## 2026-12-27: Compared three pretrained models, app unchanged
 
 Scored Transkun (notes), Beat This! (beats) and Rubato (audio straight to MusicXML) against today's

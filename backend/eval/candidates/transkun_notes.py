@@ -25,7 +25,9 @@ HOME = STORAGE / "candidates" / "transkun"
 if __name__ == "__main__":
     (HOME / "out").mkdir(exist_ok=True)
     for clip in sys.argv[1:] or sorted(p.name for p in CLIPS.iterdir()):
-        audio = next((CLIPS / clip).glob("audio.*"), None)
+        # A band clip: only the piano stem, which eval/score.py had Demucs separate.
+        stem = STORAGE / "stems" / "htdemucs_6s" / f"eval_{clip}" / "piano.wav"
+        audio = stem if stem.exists() else next((CLIPS / clip).glob("audio.*"), None)
         if audio is None:
             sys.exit(f"No audio for clip '{clip}' in {CLIPS}")
         started = time.perf_counter()

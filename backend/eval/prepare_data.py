@@ -9,16 +9,22 @@ each clip in clips.json, only the first ~45 seconds of the matching MAESTRO pian
 recording, read straight out of Google's 110 GB zip with HTTP range requests. The
 clips come from MAESTRO's "test" split, which transcription models don't train on.
 
-Everything lands in storage/datasets/, which git ignores. ASAP and MAESTRO are
-CC BY-NC-SA 4.0 (non-commercial), so don't commit those files or ship them.
+Clips with "rwc" are pop, rock, jazz and folk recordings from the RWC Music Database, most of
+them full bands. Their sheets are built from RWC's hand-made MIDI and its beat labels.
+
+Everything lands in storage/datasets/, which git ignores. ASAP, MAESTRO and RWC are for
+non-commercial use (CC BY-NC-SA 4.0, RWC CC BY-NC 4.0), so don't commit those files or ship them.
 """
 
 import bisect
 import csv
+import http.client
 import io
 import json
+import re
 import shutil
 import sys
+import time
 import urllib.request
 import wave
 import zipfile
@@ -35,7 +41,28 @@ ASAP_ZIP = DATASETS / "asap" / "asap.zip"
 ASAP_URL = "https://codeload.github.com/fosfrancesco/asap-dataset/zip/refs/heads/master"
 ASAP = DATASETS / "asap" / "asap-dataset-master"
 MAESTRO_URL = "https://storage.googleapis.com/magentadata/datasets/maestro/v2.0.0/maestro-v2.0.0.zip"
+RWC_ZIP = DATASETS / "rwc" / "annotations.zip"
+RWC_LABELS_URL = "https://codeload.github.com/rwc-music/rwc-annotations/zip/refs/heads/main"
+RWC = DATASETS / "rwc" / "rwc-annotations-main"
+RWC_AUDIO_URL = "https://zenodo.org/api/records/17177919/files/RWC-CGJPR.zip/content"
 MAX_SECONDS = 48
+# RWC marks some percussion and sound effects as ordinary instruments. They don't belong on a pitched staff.
+RWC_NOT_PITCHED = re.compile(r"drum|perc|kick|hat$|^s\.?e\.?$|sea$|chime|scratch|taiko|^dr\.", re.I)
+
+
+def fetch(url, method="GET", headers={}):
+    """Return (status, headers, body). Zenodo often drops a connection halfway, so try a few times."""
+    for wait in (5, 20, 60, None):
+        try:
+            with urllib.request.urlopen(urllib.request.Request(url, method=method, headers=headers), timeout=90) as reply:
+                if headers and reply.status != 206:
+                    raise SystemExit("server ignored the range request; refusing to download the whole archive")
+                return reply.status, reply.headers, reply.read()
+        except (OSError, http.client.HTTPException) as error:
+            if wait is None:
+                raise
+            print(f"  {type(error).__name__}, trying again in {wait} s", flush=True)
+            time.sleep(wait)
 
 
 class HttpFile(io.RawIOBase):
@@ -43,8 +70,7 @@ class HttpFile(io.RawIOBase):
 
     def __init__(self, url):
         self.url, self.position = url, 0
-        with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=30) as reply:
-            self.size = int(reply.headers["Content-Length"])
+        self.size = int(fetch(url, "HEAD")[1]["Content-Length"])
 
     def readable(self):
         return True
@@ -63,27 +89,23 @@ class HttpFile(io.RawIOBase):
         end = min(self.position + len(buffer), self.size)
         if end <= self.position:
             return 0
-        request = urllib.request.Request(self.url, headers={"Range": f"bytes={self.position}-{end - 1}"})
-        with urllib.request.urlopen(request, timeout=60) as reply:
-            if reply.status != 206:
-                raise OSError("server ignored the range request; refusing to download 110 GB")
-            data = reply.read()
+        data = fetch(self.url, headers={"Range": f"bytes={self.position}-{end - 1}"})[2]
         buffer[: len(data)] = data
         self.position += len(data)
         return len(data)
 
 
-def download_asap() -> None:
-    if ASAP.exists():
+def download_labels(url, archive, folder) -> None:
+    if folder.exists():
         return
-    ASAP_ZIP.parent.mkdir(parents=True, exist_ok=True)
-    if not ASAP_ZIP.exists():
-        print("Downloading ASAP (about 60 MB)...")
-        partial = ASAP_ZIP.with_suffix(".part")
-        with urllib.request.urlopen(ASAP_URL, timeout=60) as reply, open(partial, "wb") as out:
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    if not archive.exists():
+        print(f"Downloading {url} (up to 60 MB)...")
+        partial = archive.with_suffix(".part")
+        with urllib.request.urlopen(url, timeout=60) as reply, open(partial, "wb") as out:
             shutil.copyfileobj(reply, out)
-        partial.replace(ASAP_ZIP)
-    zipfile.ZipFile(ASAP_ZIP).extractall(ASAP_ZIP.parent)
+        partial.replace(archive)
+    zipfile.ZipFile(archive).extractall(archive.parent)
 
 
 def cut_sheet(score: dict, end: float) -> dict:
@@ -136,19 +158,89 @@ def prepare_asap_clip(clip: str, spec: dict, maestro) -> None:
     if not (folder / "audio.wav").exists():
         name = row["maestro_audio_performance"].replace("{maestro}/", "")
         entry = next(n for n in maestro().namelist() if n.endswith(name))
-        with maestro().open(entry) as raw, wave.open(raw) as audio:
-            rate, channels, width = audio.getframerate(), audio.getnchannels(), audio.getsampwidth()
-            if width != 2:
-                raise SystemExit(f"{clip}: expected 16-bit audio, got {8 * width}-bit")
-            # A later movement starts partway through its recording. ASAP's README says its time 0 is
-            # at "start", but there "start" is the first note, which ASAP puts at 0.5 s. (Checked
-            # against the audio: all of these were 0.5 s off without this, and none of the others.)
-            skip = int((float(row["start"]) - 0.5) * rate) if row["start"] else 0
-            while skip:
-                skip -= len(audio.readframes(min(skip, 60 * rate))) // (width * channels)
-            samples = np.frombuffer(audio.readframes(int(end * rate)), dtype="<i2").reshape(-1, channels)
+        # A later movement starts partway through its recording. ASAP's README says its time 0 is
+        # at "start", but there "start" is the first note, which ASAP puts at 0.5 s. (Checked
+        # against the audio: all of these were 0.5 s off without this, and none of the others.)
+        skip = float(row["start"]) - 0.5 if row["start"] else 0.0
+        samples, rate = read_start(maestro(), entry, end, skip)
         sf.write(str(folder / "audio.wav"), samples, rate)
     (folder / "reference.json").write_text(json.dumps({"sheet": sheet, "played": played}))
+
+
+def read_start(archive, entry: str, seconds: float, skip_seconds: float = 0.0):
+    """The first `seconds` of a 16-bit WAV inside a remote zip, without downloading the rest."""
+    with archive.open(entry) as raw, wave.open(raw) as audio:
+        rate, channels, width = audio.getframerate(), audio.getnchannels(), audio.getsampwidth()
+        if width != 2:
+            raise SystemExit(f"{entry}: expected 16-bit audio, got {8 * width}-bit")
+        skip = int(skip_seconds * rate)
+        while skip:
+            skip -= len(audio.readframes(min(skip, 60 * rate))) // (width * channels)
+        return np.frombuffer(audio.readframes(int(seconds * rate)), dtype="<i2").reshape(-1, channels), rate
+
+
+def snap(position):
+    """Nearest 16th or triplet eighth, and how far away it was (in quarter notes)."""
+    position = np.asarray(position, dtype=float)
+    sixteenth, triplet = np.round(position * 4) / 4, np.round(position * 3) / 3
+    nearest = np.where(np.abs(position - triplet) < np.abs(position - sixteenth) - 1e-9, triplet, sixteenth)
+    return nearest, np.abs(position - nearest)
+
+
+def prepare_rwc_clip(clip: str, spec: dict, rwc_audio) -> None:
+    song = spec["rwc"]
+    labels, group = RWC / "01_annotations_preprocessed", f"RWC-{song[4]}"
+    rows = list(csv.DictReader(open(labels / "beats" / group / f"{song}.csv"), delimiter=";"))
+    beats, first = np.array([float(r["t"]) for r in rows]), next(i for i, r in enumerate(rows) if r["beat"] == "1")
+    bar = bar_length(spec["meter"])
+    downbeats = [i for i, r in enumerate(rows) if r["beat"] == "1" and beats[i] <= MAX_SECONDS]
+    if set(np.diff(downbeats)) != {int(bar)}:
+        raise SystemExit(f"{clip}: the bars don't all have {bar:.0f} beats; pick another song")
+    end = float(beats[downbeats[-1]]) - 0.03
+
+    # Vocal tracks are often written an octave or two above what is sung; RWC lists by how much.
+    mapping = csv.DictReader(open(labels / "MIDI_aligned" / "metadata_mapping_vocals.csv", encoding="utf8"), delimiter=";")
+    too_high = {r["MIDITrackName"]: int(r["SemitoneOffset"]) for r in mapping if r["RWCID"] == song}
+    midi = pretty_midi.PrettyMIDI(str(labels / "MIDI_aligned" / group / f"{song}.mid"))
+    notes = [
+        (n.start, n.end, n.pitch - too_high.get(i.name, 0))
+        for i in midi.instruments
+        if not i.is_drum and i.program < 112 and not RWC_NOT_PITCHED.search(i.name.strip())
+        for n in i.notes if n.start < end + 0.1
+    ]
+    starts, ends = np.array([n[0] for n in notes]), np.array([n[1] for n in notes])
+    place = lambda times: np.interp(times, beats, np.arange(len(beats)) - first)
+    # The MIDI and the beat labels were aligned separately and can differ by a constant few hundredths of a second.
+    lags = sorted(np.arange(-0.055, 0.056, 0.005), key=abs)
+    fits = [np.mean(snap(place(starts + lag))[1] < 0.05) for lag in lags]
+    lag = next(l for l, fit in zip(lags, fits) if fit >= max(fits) - 0.005)
+    share = 100 * max(fits)
+    print(f"{clip}: {len(notes)} notes, {end:.1f}s, {share:.0f}% on the grid, MIDI {1000 * lag:+.0f} ms against the beats")
+    if share < 85:
+        raise SystemExit(f"{clip}: notes and beat labels don't match; pick another song")
+
+    last = float(downbeats[-1] - first)
+    places, _ = snap(place(starts + lag))
+    lengths = np.maximum(np.round((place(ends + lag) - places) * 4) / 4, 0.25)
+    sheet = {}  # several instruments often play the same note; on a sheet it counts once
+    for position, length, (_, _, pitch) in zip(places.tolist(), lengths.tolist(), notes):
+        if position < last - 1e-6:
+            key = (round(position, 4), pitch)
+            sheet[key] = max(sheet.get(key, 0.0), min(length, last - position))
+    played = {}
+    for start, stop, pitch in sorted(notes):
+        if start < end - 0.05 and start - played.get(pitch, [[-1]])[-1][0] > 0.03:
+            played.setdefault(pitch, []).append([start, min(stop, end), pitch])
+
+    folder = CLIPS_DIR / clip
+    folder.mkdir(parents=True, exist_ok=True)
+    if not (folder / "audio.wav").exists():
+        entry = next(n for n in rwc_audio().namelist() if n.endswith(f"{song}.wav"))
+        sf.write(str(folder / "audio.wav"), *read_start(rwc_audio(), entry, end))
+    (folder / "reference.json").write_text(json.dumps({
+        "sheet": {"meter": spec["meter"], "notes": sorted([s, p, l] for (s, p), l in sheet.items())},
+        "played": sorted(n for group in played.values() for n in group),
+    }))
 
 
 def prepare_local_clip(clip: str, spec: dict) -> None:
@@ -172,19 +264,23 @@ def prepare_local_clip(clip: str, spec: dict) -> None:
 
 def main() -> None:
     clips = json.loads(CLIPS_JSON.read_text())
-    download_asap()
-    opened = []
+    chosen = sys.argv[1:] or clips
+    opened = {}
 
-    def maestro():
-        if not opened:
-            print("Opening the MAESTRO zip remotely...")
-            opened.append(zipfile.ZipFile(io.BufferedReader(HttpFile(MAESTRO_URL), buffer_size=4 << 20)))
-        return opened[0]
+    def remote(url):
+        if url not in opened:
+            print(f"Opening {url} remotely...")
+            opened[url] = zipfile.ZipFile(io.BufferedReader(HttpFile(url), buffer_size=4 << 20))
+        return opened[url]
 
-    for clip in sys.argv[1:] or clips:
+    for clip in chosen:
         spec = clips[clip]
         if "asap" in spec:
-            prepare_asap_clip(clip, spec, maestro)
+            download_labels(ASAP_URL, ASAP_ZIP, ASAP)
+            prepare_asap_clip(clip, spec, lambda: remote(MAESTRO_URL))
+        elif "rwc" in spec:
+            download_labels(RWC_LABELS_URL, RWC_ZIP, RWC)
+            prepare_rwc_clip(clip, spec, lambda: remote(RWC_AUDIO_URL))
         else:
             prepare_local_clip(clip, spec)
 

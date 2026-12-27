@@ -64,6 +64,7 @@ def update_job(
     stem_labels: Optional[Dict[str, str]] = None,
     reference_tempo_bpm: Optional[float] = None,
     reference_beat_times: Optional[List[float]] = None,
+    reference_first_beat_scores: Optional[List[float]] = None,
 ) -> Job:
     job = get_job(job_id)
     if job is None:
@@ -91,6 +92,8 @@ def update_job(
         job.reference_tempo_bpm = reference_tempo_bpm
     if reference_beat_times is not None:
         job.reference_beat_times = reference_beat_times
+    if reference_first_beat_scores is not None:
+        job.reference_first_beat_scores = reference_first_beat_scores
     job.updated_at = datetime.now(timezone.utc)
 
     _save(job)

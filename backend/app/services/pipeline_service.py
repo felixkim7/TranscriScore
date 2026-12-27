@@ -81,7 +81,7 @@ same reference-audio approach should apply.
 import re
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable, Dict, List, Optional
+from typing import Callable, Dict, List, Optional, Tuple
 
 import numpy as np
 
@@ -89,6 +89,7 @@ from app.config.settings import DEMUCS_MODEL, DEMUCS_STEM_NAMES, MUSICXML_STEMS_
 from app.schemas.job import JobStage
 from app.schemas.transcription import NoteEvent, QuantizationResult
 from app.services import (
+    beat_service,
     classification_service,
     demucs_service,
     drum_transcription_service,
@@ -108,11 +109,13 @@ class SeparationPhaseResult:
     # most reliable single source for this (same reasoning already used for
     # quantization_service.detect_tempo()'s "reference tempo" in
     # run_final_phase(), just moved earlier so it's available right after
-    # upload instead of only at the final phase). NOT yet consumed by
-    # transcription/quantization anywhere — detected and persisted on the Job
-    # for later use, per explicit instruction not to wire it in yet.
+    # upload instead of only at the final phase). Persisted on the Job for the
+    # final phase.
     reference_tempo_bpm: float
     reference_beat_times: List[float]
+    # See beat_service.BeatResult. None if only librosa found a rhythm.
+    reference_first_beat_scores: Optional[List[float]] = None
+
 
 TRUSTED_STEM_LABELS = {
     "vocals": "vocal_melody",
@@ -153,6 +156,12 @@ SINGLE_INSTRUMENT_LABELS = {
     "drums",
     "other_accompaniment",
 }
+
+# A stem this much quieter than the whole song (average level, in dB) holds no instrument, only leftovers of
+# the separation. Every stem is made equally loud before transcription, which would turn those leftovers into
+# notes: a song with just piano and voice got 197 "bass" notes and 120 "drum" hits. On the band test songs,
+# stems without an instrument measured -50 to -76 dB, and the quietest one with an instrument -18 dB.
+SILENT_STEM_DB = -40.0
 
 # Callback signature for progress reporting: (stage, message) -> None. message is a
 # short human-readable line (what run_pipeline.py used to just print()); stage is
@@ -227,6 +236,15 @@ def stem_audio_paths(input_audio_path: str, stem_names) -> Dict[str, str]:
     }
 
 
+def is_silent(stem_path: str, song_path: str) -> bool:
+    """Whether a separated stem is too quiet to hold an instrument. See SILENT_STEM_DB."""
+    stem, song = (
+        float(np.sqrt(np.mean(np.square(preprocessing_service.load_audio(path, sr=None)[0]))))
+        for path in (stem_path, song_path)
+    )
+    return stem < song * 10 ** (SILENT_STEM_DB / 20)
+
+
 def run_until_separation(
     input_audio_path: str,
     on_stage: Optional[ProgressCallback] = None,
@@ -270,14 +288,23 @@ def run_until_separation(
         demucs_service.run(input_audio_path)
         stem_names = list(DEMUCS_STEM_NAMES)
 
-    y, sr = preprocessing_service.load_audio(input_audio_path, sr=None)
-    tempo_onset = preprocessing_service.detect_tempo_onset(y, sr)
-
+    tempo_bpm, beat_times, first_beat_scores = _find_beats(input_audio_path)
     return SeparationPhaseResult(
         stem_names=stem_names,
-        reference_tempo_bpm=tempo_onset.tempo_bpm,
-        reference_beat_times=tempo_onset.beat_times.tolist(),
+        reference_tempo_bpm=tempo_bpm,
+        reference_beat_times=beat_times,
+        reference_first_beat_scores=first_beat_scores,
     )
+
+
+def _find_beats(audio_path: str) -> Tuple[float, List[float], Optional[List[float]]]:
+    """(tempo, beat times, first-beat scores) of a whole song, for SeparationPhaseResult."""
+    found = beat_service.run(audio_path)
+    if len(found.beat_times) >= 2:
+        return beat_service.tempo_of(found.beat_times), found.beat_times, found.first_beat_scores
+    print("  [!] no steady rhythm found, using librosa's beats and 4/4")
+    tempo_onset = preprocessing_service.detect_tempo_onset(*preprocessing_service.load_audio(audio_path, sr=None))
+    return tempo_onset.tempo_bpm, tempo_onset.beat_times.tolist(), None
 
 
 def run_transcription_phase(
@@ -365,10 +392,20 @@ def run_transcription_phase(
     _report(on_stage, JobStage.TRANSCRIBING, "Transcribing stems...")
     stem_labels: Dict[str, str] = {}
 
-    drum_transcription_service.run(stems["drums"], stem_label="drums", input_stem=input_stem)
+    def _skip_if_silent(stem_name: str) -> bool:
+        if not is_silent(stems[stem_name], input_audio_path):
+            return False
+        print(f"  {stem_name}: almost silent, so the song has no such instrument - no notes")
+        transcription_service.save_notes([], stem_name, input_stem=input_stem)
+        return True
+
+    if not _skip_if_silent("drums"):
+        drum_transcription_service.run(stems["drums"], stem_label="drums", input_stem=input_stem)
     stem_labels["drums"] = "drums"
 
     def _transcribe_pitched(stem_name: str, stem_label: str) -> None:
+        if _skip_if_silent(stem_name):
+            return
         preprocessed = preprocessing_service.preprocess_stem(stems[stem_name], stem_name, input_stem=input_stem)
         transcription_service.run(
             preprocessed.normalized_audio_path,
@@ -405,6 +442,7 @@ def run_final_phase(
     title: Optional[str] = None,
     reference_tempo_bpm: Optional[float] = None,
     reference_beat_times: Optional[List[float]] = None,
+    reference_first_beat_scores: Optional[List[float]] = None,
 ) -> dict:
     """Phase 3: quantize -> reconcile tempo -> render MusicXML -> export.
     Assumes phases 1 and 2 already ran (separation + transcription).
@@ -419,6 +457,11 @@ def run_final_phase(
     read from), falls back to detecting once here instead — still ONE
     detection shared by every stem, just not persisted anywhere durable
     between phases the way the API path's Job record is.
+
+    reference_first_beat_scores: detected and persisted together with the beats.
+    With it and the notes, beat_service decides the time signature and where the
+    bars start. Without it (jobs from before it existed) the sheet is in 4/4 and
+    its first bar starts at the first beat.
 
     stem_labels: stem_name -> stem_label, as returned by run_transcription_phase()
     (and persisted on the Job in between) — needed to reload each stem's note
@@ -456,20 +499,28 @@ def run_final_phase(
         # No Job record to read from (the CLI script) — detect once here
         # instead, from the same original pre-separation audio phase 1 would
         # have used, so every stem still shares ONE detection.
-        y, sr = preprocessing_service.load_audio(input_audio_path, sr=None)
-        tempo_onset = preprocessing_service.detect_tempo_onset(y, sr)
-        reference_tempo_bpm = tempo_onset.tempo_bpm
-        reference_beat_times = tempo_onset.beat_times.tolist()
-    print(f"Reference tempo (from original mixed audio): {reference_tempo_bpm:.2f} BPM")
+        reference_tempo_bpm, reference_beat_times, reference_first_beat_scores = _find_beats(input_audio_path)
 
     transcriptions: Dict[str, List[NoteEvent]] = {
         stem_name: transcription_service.load_note_events(stem_name, input_stem=input_stem)
         for stem_name in stem_labels
     }
 
+    time_signature = quantization_service.DEFAULT_TIME_SIGNATURE
+    if reference_first_beat_scores:
+        reference_tempo_bpm, reference_beat_times, time_signature = beat_service.quarter_grid(
+            beat_service.BeatResult(reference_beat_times, reference_first_beat_scores),
+            [(n.onset, n.offset) for name, notes in transcriptions.items() if stem_labels[name] != "drums" for n in notes],
+        )
+    print(f"Whole song: {reference_tempo_bpm:.2f} BPM, {time_signature}")
+
     _report(on_stage, JobStage.QUANTIZING, "Quantizing notes...")
     quantized = _quantize_stems(
-        input_audio_path, transcriptions, reference_tempo_bpm, np.asarray(reference_beat_times, dtype=float)
+        input_audio_path,
+        transcriptions,
+        reference_tempo_bpm,
+        np.asarray(reference_beat_times, dtype=float),
+        time_signature,
     )
     print("Quantization complete (every stem against the shared reference tempo/beat grid)")
     for stem_name, result in quantized.items():
@@ -529,6 +580,7 @@ def _quantize_stems(
     transcriptions: Dict[str, List[NoteEvent]],
     reference_tempo_bpm: float,
     reference_beat_times: np.ndarray,
+    time_signature: str,
 ) -> Dict[str, QuantizationResult]:
     """Quantize every stem's note events against the SAME reference tempo/beat
     grid — detected once from the original pre-separation mixed audio (see
@@ -558,6 +610,7 @@ def _quantize_stems(
             tempo_bpm=reference_tempo_bpm,
             input_stem=input_stem,
             reference_beat_times=reference_beat_times,
+            time_signature=time_signature,
         )
 
     return results
@@ -576,4 +629,5 @@ def run_full_pipeline_no_pauses(input_audio_path: str, on_stage: Optional[Progre
         on_stage,
         reference_tempo_bpm=separation_result.reference_tempo_bpm,
         reference_beat_times=separation_result.reference_beat_times,
+        reference_first_beat_scores=separation_result.reference_first_beat_scores,
     )

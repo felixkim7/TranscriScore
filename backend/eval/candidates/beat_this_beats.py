@@ -7,19 +7,25 @@ Install (Git Bash, from backend/storage/candidates/beat_this/; <python311> is an
     mkdir -p weights && for n in fold{0..7} final0; do curl -fL --retry 3 -o weights/$n.ckpt \
         https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/$n.ckpt; done
     curl -fL -o 8-folds.split https://raw.githubusercontent.com/CPJKU/beat_this_annotations/HEAD/asap/8-folds.split
+    curl -fL -o rwc.folds https://raw.githubusercontent.com/CPJKU/beat_this_annotations/HEAD/rwc/8-folds.split
 
 Usage (from backend/):
     storage/candidates/beat_this/venv/Scripts/python.exe eval/candidates/beat_this_beats.py [--leaky] [clip ...]
 
-Writes out/<clip>.beats.json (out_leaky/ with --leaky): {"beats": [seconds], "downbeats": [seconds]}.
+Writes out/<clip>.beats.json (out_leaky/ with --leaky): {"beats": [seconds], "downbeats": [seconds]},
+and out/<clip>.npz: the model's raw output, one value per 20 ms, for steady_beats.py.
 """
 
 import argparse
+import csv
 import json
 import time
 from pathlib import Path
 
-from beat_this.inference import File2Beats
+import numpy as np
+from beat_this.inference import Audio2Frames
+from beat_this.model.postprocessor import Postprocessor
+from beat_this.preprocessing import load_audio
 
 STORAGE = Path(__file__).resolve().parents[2] / "storage"
 HOME = STORAGE / "candidates" / "beat_this"
@@ -43,7 +49,11 @@ def checkpoint(clip: str) -> str:
     """A model that never saw this piece. For the held-out clips it is looked up in the authors' split."""
     if clip in CHECKPOINTS:
         return CHECKPOINTS[clip]
-    path = json.loads(Path(__file__).parents[1].joinpath("clips_test.json").read_text())[clip]["asap"]
+    lists = [json.loads(Path(__file__).parents[1].joinpath(name).read_text()) for name in ("clips.json", "clips_test.json")]
+    spec = {**lists[0], **lists[1]}[clip]
+    if "rwc" in spec:
+        return rwc_checkpoint(spec["rwc"])
+    path = spec["asap"]
     piece = path.rsplit("/", 1)[0].replace("/", "_")
     folds = dict(line.split() for line in (HOME / "8-folds.split").read_text().splitlines() if line.strip())
     # Failing the piece itself, leave out another movement of the same sonata. In no fold = never trained on.
@@ -52,6 +62,18 @@ def checkpoint(clip: str) -> str:
         if found:
             return f"fold{min(found)}"
     return "final0"
+
+
+def rwc_checkpoint(song: str) -> str:
+    """Their training data has RWC pop, jazz and royalty-free songs, named by CD, but not the "genre" ones (G)."""
+    names = {"P": "popular", "J": "jazz", "R": "royalty-free"}
+    if song[4] not in names:
+        return "final0"
+    table = STORAGE / "datasets" / "rwc" / "rwc-annotations-main" / "metadata.csv"
+    row = next(r for r in csv.DictReader(open(table, encoding="utf8"), delimiter=";") if r["RWCID"] == song)
+    folds = dict(line.split() for line in (HOME / "rwc.folds").read_text().splitlines() if line.strip())
+    name = f"rwc_{names[song[4]]}_CD{row['CDNo']}_{int(row['TrackNo']):02}"
+    return f"fold{folds[name]}"
 
 
 def main() -> None:
@@ -68,10 +90,12 @@ def main() -> None:
         start = time.perf_counter()
         # A local path, not the short name: the package downloads short names to the user's cache
         # and unpickles them without weights_only.
-        model = File2Beats(str(HOME / "weights" / f"{name}.ckpt"), "cpu")
+        model = Audio2Frames(str(HOME / "weights" / f"{name}.ckpt"), "cpu")
         loaded = time.perf_counter()
-        beats, downbeats = model(str(audio))
+        beat_logits, downbeat_logits = model(*load_audio(str(audio)))
+        beats, downbeats = Postprocessor()(beat_logits, downbeat_logits)  # the package's own default
         done = time.perf_counter()
+        np.savez(out / f"{clip}.npz", beat=beat_logits.numpy(), downbeat=downbeat_logits.numpy())
         (out / f"{clip}.beats.json").write_text(json.dumps({"beats": beats.tolist(), "downbeats": downbeats.tolist()}))
         print(f"{clip} ({name}): {len(beats)} beats, {len(downbeats)} downbeats, "
               f"load {loaded - start:.1f}s, run {done - loaded:.1f}s")
