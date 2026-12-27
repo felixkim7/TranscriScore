@@ -150,3 +150,9 @@ PREPROCESSING_TARGET_PEAK_DBFS = -1.0  # near-0dBFS peak without clipping
 # content, not just phantom notes — same failure mode as the frame_threshold
 # experiment below (looks like a clean improvement by the numbers, wrong once
 # actually heard). See transcription_service.run()'s docstring.
+
+# --- beat stage ---
+# Beat This!'s own model file, downloaded on first use (see beat_service.py). MIT licence.
+BEAT_MODEL_PATH = STORAGE_DIR / "models" / "beat_this_final0.ckpt"
+BEAT_MODEL_URL = "https://cloud.cp.jku.at/public.php/dav/files/7ik4RrBKTS273gp/final0.ckpt"
+BEAT_MODEL_SHA256 = "8c328b45f59d8dd3dff219253ff6a8d6482be57d0133a29140e2febbf8eb8331"

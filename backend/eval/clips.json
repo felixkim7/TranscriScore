@@ -7,29 +7,27 @@
     "tempo_bpm": 65,
     "start_seconds": 0.05
   },
-  "beethoven_3_1": {
-    "meter": "4/4",
-    "about": "fast, fairly steady",
-    "asap": "Beethoven/Piano_Sonatas/3-1/MiyashitaM03M.mid"
-  },
-  "bach_862": {
-    "meter": "3/4",
-    "about": "steady 16ths, not 4/4",
-    "asap": "Bach/Prelude/bwv_862/Song04M.mid"
-  },
   "bach_863": {
     "meter": "6/8",
     "about": "slow, compound meter",
     "asap": "Bach/Prelude/bwv_863/LeeN01M.mid"
   },
-  "schubert_664_1": {
+  "pop_p080": {
     "meter": "4/4",
-    "about": "lyrical, pickup, free tempo",
-    "asap": "Schubert/Piano_Sonatas/664-1/Mo10M.mid"
+    "about": "pop, piano and voice",
+    "rwc": "RWC_P080",
+    "separate": true
   },
-  "rachmaninoff_23_6": {
+  "rock_g007": {
     "meter": "4/4",
-    "about": "heavy rubato and pedal, hard",
-    "asap": "Rachmaninoff/Preludes_op_23/6/Nikiforov14M.mid"
+    "about": "rock, two guitars, bass, drums, voice",
+    "rwc": "RWC_G007",
+    "separate": true
+  },
+  "folk_r009": {
+    "meter": "3/4",
+    "about": "folk song, ensemble, not 4/4",
+    "rwc": "RWC_R009",
+    "separate": true
   }
 }

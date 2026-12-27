@@ -11,3 +11,6 @@ demucs
 # setuptools>=81 no longer bundles by default. demucs pulls in a newer setuptools
 # transitively and breaks this import chain if left unpinned.
 setuptools<81
+# Piano notes, and the beats and bar lines of the whole song (piano_transcription_service.py, beat_service.py).
+transkun==2.0.1
+beat-this==1.1.0

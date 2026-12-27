@@ -3,120 +3,28 @@
     "meter": "4/4",
     "asap": "Bach/Fugue/bwv_858/VuV01M.mid"
   },
-  "bach_fugue_bwv_862": {
+  "pop_p066": {
     "meter": "4/4",
-    "asap": "Bach/Fugue/bwv_862/Song04M.mid"
+    "about": "pop ballad, piano and voices",
+    "rwc": "RWC_P066",
+    "separate": true
   },
-  "bach_fugue_bwv_863": {
+  "pop_p081": {
     "meter": "4/4",
-    "asap": "Bach/Fugue/bwv_863/LeeN01M.mid"
+    "about": "pop, full band",
+    "rwc": "RWC_P081",
+    "separate": true
   },
-  "bach_fugue_bwv_873": {
-    "meter": "12/16",
-    "asap": "Bach/Fugue/bwv_873/Lisiecki13M.mid"
-  },
-  "bach_fugue_bwv_891": {
-    "meter": "3/2",
-    "asap": "Bach/Fugue/bwv_891/Duepree06M.mid"
-  },
-  "bach_prelude_bwv_858": {
-    "meter": "12/16",
-    "asap": "Bach/Prelude/bwv_858/VuV01M.mid"
-  },
-  "bach_prelude_bwv_873": {
-    "meter": "9/8",
-    "asap": "Bach/Prelude/bwv_873/Lisiecki13M.mid"
-  },
-  "bach_prelude_bwv_891": {
-    "meter": "2/2",
-    "asap": "Bach/Prelude/bwv_891/BLINOV04M.mid"
-  },
-  "beethoven_piano_sonatas_10_1": {
-    "meter": "2/4",
-    "asap": "Beethoven/Piano_Sonatas/10-1/Hou02M.mid"
-  },
-  "beethoven_piano_sonatas_12_1": {
-    "meter": "3/8",
-    "asap": "Beethoven/Piano_Sonatas/12-1/Kleisen05M.mid"
-  },
-  "beethoven_piano_sonatas_16_1": {
-    "meter": "2/4",
-    "asap": "Beethoven/Piano_Sonatas/16-1/BuiJL02M.mid"
-  },
-  "beethoven_piano_sonatas_16_2": {
-    "meter": "9/8",
-    "asap": "Beethoven/Piano_Sonatas/16-2/LuoJ04M.mid"
-  },
-  "beethoven_piano_sonatas_18_1": {
-    "meter": "3/4",
-    "asap": "Beethoven/Piano_Sonatas/18-1/ChenGuang03M.mid"
-  },
-  "beethoven_piano_sonatas_3_2": {
-    "meter": "2/4",
-    "asap": "Beethoven/Piano_Sonatas/3-2/MiyashitaM04M.mid"
-  },
-  "beethoven_piano_sonatas_5_1": {
-    "meter": "3/4",
-    "asap": "Beethoven/Piano_Sonatas/5-1/Colafelice02M.mid"
-  },
-  "beethoven_piano_sonatas_8_1": {
+  "ballad_g006": {
     "meter": "4/4",
-    "asap": "Beethoven/Piano_Sonatas/8-1/Na06M.mid"
+    "about": "ballad, full band",
+    "rwc": "RWC_G006",
+    "separate": true
   },
-  "beethoven_piano_sonatas_8_3": {
-    "meter": "2/2",
-    "asap": "Beethoven/Piano_Sonatas/8-3/Na06M.mid"
-  },
-  "beethoven_piano_sonatas_9_1": {
+  "metal_g012": {
     "meter": "4/4",
-    "asap": "Beethoven/Piano_Sonatas/9-1/Tysman05M.mid"
-  },
-  "beethoven_piano_sonatas_9_3": {
-    "meter": "2/2",
-    "asap": "Beethoven/Piano_Sonatas/9-3/Tysman05M.mid"
-  },
-  "chopin_etudes_op_10_12": {
-    "meter": "4/4",
-    "asap": "Chopin/Etudes_op_10/12/Bult-ItoS04M.mid"
-  },
-  "chopin_polonaises_53": {
-    "meter": "3/4",
-    "asap": "Chopin/Polonaises/53/Chon08M.mid"
-  },
-  "chopin_sonata_2_4th": {
-    "meter": "4/4",
-    "asap": "Chopin/Sonata_2/4th/KaszoS16M.mid"
-  },
-  "debussy_pour_le_piano_1": {
-    "meter": "3/4",
-    "asap": "Debussy/Pour_le_Piano/1/MunA12M.mid"
-  },
-  "liszt_concert_etude_s145_1": {
-    "meter": "4/4",
-    "asap": "Liszt/Concert_Etude_S145/1/Kleisen06M.mid"
-  },
-  "liszt_transcendental_etudes_10": {
-    "meter": "2/4",
-    "asap": "Liszt/Transcendental_Etudes/10/CaoJ03M.mid"
-  },
-  "liszt_transcendental_etudes_3": {
-    "meter": "6/8",
-    "asap": "Liszt/Transcendental_Etudes/3/Huang14M.mid"
-  },
-  "schubert_impromptu_op_90_d_899_4_no_repeat": {
-    "meter": "3/4",
-    "asap": "Schubert/Impromptu_op.90_D.899/4_no_repeat/Huang10M.mid"
-  },
-  "schubert_piano_sonatas_664_3": {
-    "meter": "6/8",
-    "asap": "Schubert/Piano_Sonatas/664-3/KabuliL12M.mid"
-  },
-  "schubert_wanderer_fantasie": {
-    "meter": "4/4",
-    "asap": "Schubert/Wanderer_fantasie/Larionova05M.mid"
-  },
-  "schumann_toccata": {
-    "meter": "2/4",
-    "asap": "Schumann/Toccata/DupreeF13M.mid"
+    "about": "heavy metal",
+    "rwc": "RWC_G012",
+    "separate": true
   }
 }

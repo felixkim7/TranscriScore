@@ -26,7 +26,7 @@ below.
 | Preprocess       | Teammate A  | load, resample, mel-spectrogram, tempo/onset     | librosa, torchaudio, ffmpeg            |
 | Separate         | Teammate A  | split mix into vocals/drums/bass/other stems     | Demucs (Hybrid Transformer)            |
 | Classify (opt.)  | Teammate A  | label each stem's instrument/role                | AST / YAMNet / CNN — see gotchas       |
-| Transcribe       | **You**     | stem → note events (pitch, onset, offset, vel.)  | Spotify Basic Pitch (piano: ByteDance) |
+| Transcribe       | **You**     | stem → note events (pitch, onset, offset, vel.)  | Spotify Basic Pitch (piano: Transkun)  |
 | Quantize/cleanup | **You**     | snap notes to a beat grid, filter low-confidence | librosa, music21, pretty_midi          |
 | MusicXML         | **You**     | note events → score                              | music21, partitura                     |
 | Render/export    | **You**     | score → PDF/PNG/SVG/MIDI; browser preview        | MuseScore CLI, OpenSheetMusicDisplay   |
@@ -74,7 +74,9 @@ TranscriScore/
 │   │   ├── services/                 # ONE stage per file; pure functions (see conventions)
 │   │   │   ├── preprocessing_service.py      # [Teammate A]
 │   │   │   ├── demucs_service.py             # [Teammate A]
-│   │   │   ├── transcription_service.py      # [You] — Basic Pitch
+│   │   │   ├── beat_service.py               # [You] — Beat This!: beats, bar lines, time signature
+│   │   │   ├── transcription_service.py      # [You] — Basic Pitch, hands piano to the next one
+│   │   │   ├── piano_transcription_service.py # [You] — Transkun
 │   │   │   ├── quantization_service.py       # [You]
 │   │   │   ├── musicxml_service.py           # [You]
 │   │   │   └── export_service.py             # [You]
@@ -194,11 +196,11 @@ Check any change to transcription, quantization or notation with `backend/eval/s
 (the `/score` skill), then by listening. Write the hypothesis and pass criteria in
 `docs/experiments/` before the code.
 
-- [ ] **Beat tracking fails on expressive playing** (rubato), so the whole sheet is misplaced.
-- [ ] **Time signature is always 4/4**, so the bars are wrong for 3/4, 6/8, etc.
-- [ ] **Note ends are unreliable** in Basic Pitch's output, so written lengths are too.
-- [ ] The quantizer drops notes whose start and end round to the same 16th. Harmless with Basic Pitch's
-      long notes, but it loses many of Transkun's, so fix it before switching.
+- [ ] **Notes of instruments other than piano** (Basic Pitch) are now the weakest part: on rock and metal
+      songs even perfect beats don't get `beat` past about 40.
+- [ ] Bars can still slip or start on the wrong beat, mostly in classical 6/8 and rubato pieces
+      (`beat_service.py`). One time signature is used for the whole song.
+- [ ] **Note ends are unreliable** in Basic Pitch's output, so written lengths are too. Piano is better.
 - [ ] Q3. **Export quality** - PDF/PNG/SVG alongside MSCZ (same `export_service.py` pattern),
       clearer errors if MuseScore CLI fails or isn't at `MUSESCORE_PATH`, cleanup of
       intermediate files.
@@ -242,8 +244,8 @@ Check any change to transcription, quantization or notation with `backend/eval/s
   package — none tracked by requirements.txt) wasn't worth it for one feature.
   Essentia was considered as an alternative and ruled out immediately: no Windows
   wheel, source build fails on Windows in Essentia's own `setup.py`. Time signature
-  is now always 4/4 (see the "Real time-signature estimation" entry in
-  `docs/worklog.md` for the full writeup); a picker for the user to override it is
+  comes from `beat_service.py` since 2026-12-27 (before that always 4/4, see the "Real
+  time-signature estimation" entry in `docs/worklog.md` for the full writeup); a picker for the user to override it is
   planned in the frontend (`docs/frontend-plan.md`).
 - **Tempo octave ambiguity is a fundamental, unfixable-from-audio-alone MIR limitation
   — not a bug, even though it looks like one.** Evaluated transcription quality against

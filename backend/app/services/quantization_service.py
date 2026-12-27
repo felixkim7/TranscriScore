@@ -15,14 +15,15 @@ CONFIDENCE_DROP_PERCENTILE = 10  # drop the bottom 10% of notes by confidence
 SUSTAIN_MERGE_GAP_SECONDS = 0.08  # merge same-pitch notes touching within this gap...
 SUSTAIN_MERGE_MAX_VELOCITY_INCREASE = 0  # ...only if velocity doesn't rise (decay = one held note, not a new strike)
 
-# No automatic time-signature estimation: librosa has no downbeat/meter detection
+# Only used when beat_service.py found no steady rhythm, and for jobs from before it existed. The rest of this
+# comment is from that time: librosa has no downbeat/meter detection
 # built in (checked its API directly), and the two real alternatives evaluated both
 # failed on this platform — madmom needed a from-source Cython/MSVC build plus
 # hand-patching 3 separate Python 3.11/numpy compatibility breaks in the installed
 # package (not tracked by requirements.txt, and even after all that, the result
 # measured well by note-overlap counts but sounded worse by ear on a full listen);
 # Essentia has no Windows wheel at all and its source build fails immediately with
-# an internal error in its own setup.py. 4/4 is used unconditionally instead — by far
+# an internal error in its own setup.py. 4/4 was used unconditionally instead — by far
 # the most common meter, and a time-signature picker is planned in the frontend
 # correction UI (see docs/frontend-plan.md) so the user can override it, same as the
 # planned tempo picker.
@@ -188,6 +189,7 @@ def run(
     tempo_bpm: Optional[float] = None,
     input_stem: Optional[str] = None,
     reference_beat_times: Optional[np.ndarray] = None,
+    time_signature: str = DEFAULT_TIME_SIGNATURE,
 ) -> QuantizationResult:
     """Snap raw note events onto a beat grid derived from real detected beat positions.
 
@@ -201,8 +203,8 @@ def run(
     edges), so the grid follows the actual tempo curve instead of assuming one constant
     BPM for the whole clip. The result is then snapped to a 16th-note subdivision.
     Notes in the bottom CONFIDENCE_DROP_PERCENTILE of this clip's confidence
-    distribution are dropped, along with any note that collapses to zero duration
-    after snapping.
+    distribution are dropped. A note that collapses to zero duration after snapping
+    is written as a 16th.
 
     tempo_bpm / reference_beat_times: both given together by pipeline_service.py's
     _quantize_stems() now — EVERY stem uses the SAME tempo/beat grid, detected ONCE
@@ -217,6 +219,9 @@ def run(
     When reference_beat_times is omitted (e.g. the CLI script's simpler flow, or a
     caller that genuinely wants per-stem detection), falls back to the OLD behavior:
     detect tempo/beats from audio_path itself.
+
+    time_signature: only written on the sheet. The first of reference_beat_times is taken as a bar line, and
+    they must be quarter notes, whatever the time signature (see beat_service.to_quarters()).
 
     input_stem: the ORIGINAL sample's filename stem (e.g. "sample5"), not
     audio_path's own stem (e.g. "drums") — when given, nests the saved result
@@ -257,9 +262,8 @@ def run(
 
         onset_beat = _snap(_time_to_beat(note.onset, beat_times, beat_indices))
         offset_beat = _snap(_time_to_beat(note.offset, beat_times, beat_indices))
-
-        if offset_beat <= onset_beat:
-            continue
+        # A short note can start and end on the same 16th. It was still played, so write the shortest note.
+        offset_beat = max(offset_beat, onset_beat + GRID_SUBDIVISION)
 
         quantized_notes.append(
             QuantizedNoteEvent(
@@ -281,7 +285,7 @@ def run(
     result = QuantizationResult(
         tempo_bpm=tempo_bpm,
         stem_label=result_stem_label,
-        time_signature=DEFAULT_TIME_SIGNATURE,
+        time_signature=time_signature,
         notes=quantized_notes,
     )
 

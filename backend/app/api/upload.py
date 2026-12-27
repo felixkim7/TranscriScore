@@ -117,6 +117,7 @@ def _run_separation_phase(job_id: str) -> None:
             ],
             reference_tempo_bpm=separation_result.reference_tempo_bpm,
             reference_beat_times=separation_result.reference_beat_times,
+            reference_first_beat_scores=separation_result.reference_first_beat_scores,
         )
     except Exception:  # noqa: BLE001 — job failures must be captured, not crash the worker
         # Full traceback, not just str(e) — a bare exception message (e.g.

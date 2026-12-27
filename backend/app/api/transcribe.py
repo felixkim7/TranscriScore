@@ -145,6 +145,7 @@ def _run_final_phase(job_id: str) -> None:
             title=title,
             reference_tempo_bpm=job.reference_tempo_bpm,
             reference_beat_times=job.reference_beat_times,
+            reference_first_beat_scores=job.reference_first_beat_scores,
         )
         job_service.update_job(job_id, status=JobStatus.DONE, result=result)
     except Exception:  # noqa: BLE001 — job failures must be captured, not crash the worker

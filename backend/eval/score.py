@@ -28,12 +28,16 @@ Columns, each one stricter about a different thing:
 Notes are read from the finished MusicXML, not from the quantizer's JSON, so damage
 done while building the sheet (e.g. a held note cut into repeated notes) counts.
 
+Clips marked "separate" are bands: the app splits them into stems first, and all pitched
+instruments are scored together, whichever staff they end up on. Drums aren't scored.
+
 Run eval/prepare_data.py once first to build the test clips.
 """
 
 import argparse
 import json
 import os
+import shutil
 import sys
 from collections import Counter, defaultdict
 from pathlib import Path
@@ -42,6 +46,8 @@ import numpy as np
 
 BACKEND = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(BACKEND))
+
+from app.config.settings import DEMUCS_STEM_NAMES  # noqa: E402
 
 CLIPS_JSON = Path(__file__).with_name(os.environ.get("EVAL_CLIPS", "clips.json"))
 CLIPS_DIR = BACKEND / "storage" / "datasets" / "clips"
@@ -216,23 +222,55 @@ def score_clip(clip: str, pred_dir: Path) -> dict:
 
 
 def run_app(clip: str, out_dir: Path) -> None:
-    """Run the current solo-piano path (no Demucs), like an upload with skip_separation."""
-    from app.services import musicxml_service, preprocessing_service, quantization_service, transcription_service
+    """Run the app on one clip: a solo upload (skip_separation), or a band split into stems first."""
+    from app.services import beat_service, musicxml_service, transcription_service
+    from candidates.beat_this_beats import HOME, checkpoint
 
     audio = str(next((CLIPS_DIR / clip).glob("audio.*")))
-    nested = f"eval/{clip}"
-    y, sr = preprocessing_service.load_audio(audio, sr=None)
-    beats = preprocessing_service.detect_tempo_onset(y, sr)
-    prepared = preprocessing_service.preprocess_stem(audio, "main", input_stem=nested)
-    notes = transcription_service.run(
-        prepared.normalized_audio_path, stem_label="piano_accompaniment", input_stem=nested
-    )
-    quantized = quantization_service.run(
-        notes, audio_path=audio, tempo_bpm=beats.tempo_bpm, input_stem=nested, reference_beat_times=beats.beat_times
-    )
+    stems = app_notes(clip)
+    pitched = [n for name, notes in stems.items() if name != "drums" for n in notes]
+    # The app's own beat model learned from most of these songs, so use its sister model that didn't hear this one.
+    beats = beat_service.run(audio, str(HOME / "weights" / f"{checkpoint(clip)}.ckpt"))
+    grid = beat_service.quarter_grid(beats, [(n.onset, n.offset) for n in pitched])
+    results = quantize(stems, audio, f"eval/{clip}", *grid)
     out_dir.mkdir(parents=True, exist_ok=True)
-    transcription_service._to_midi(notes).write(str(out_dir / f"{clip}.mid"))
-    musicxml_service.build_score([quantized], title=clip).write("musicxml", fp=str(out_dir / f"{clip}.musicxml"))
+    transcription_service._to_midi(pitched).write(str(out_dir / f"{clip}.mid"))
+    musicxml_service.build_score(results, title=clip).write("musicxml", fp=str(out_dir / f"{clip}.musicxml"))
+
+
+def app_notes(clip: str) -> dict:
+    """Transcribe a clip with the app's own code. Returns {stem name: notes}, before quantizing."""
+    from app.services import demucs_service, pipeline_service, preprocessing_service, transcription_service
+
+    audio = str(next((CLIPS_DIR / clip).glob("audio.*")))
+    if not json.loads(CLIPS_JSON.read_text())[clip].get("separate"):
+        prepared = preprocessing_service.preprocess_stem(audio, "main", input_stem=f"eval/{clip}")
+        return {"main": transcription_service.run(
+            prepared.normalized_audio_path, stem_label="piano_accompaniment", input_stem=f"eval/{clip}"
+        )}
+    # The app names a song's files after the upload, so give every clip its own file name.
+    upload = BACKEND / "storage" / "eval" / "band" / f"eval_{clip}.wav"
+    if not upload.exists():
+        upload.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(audio, upload)
+    # Demucs is slow and gives slightly different stems every time, so separate each clip only once.
+    if not all(Path(p).exists() for p in pipeline_service.stem_audio_paths(str(upload), DEMUCS_STEM_NAMES).values()):
+        demucs_service.run(str(upload))
+    labels = pipeline_service.run_transcription_phase(str(upload))
+    return {name: transcription_service.load_note_events(name, input_stem=upload.stem) for name in labels}
+
+
+def quantize(stems: dict, audio: str, nested: str, tempo_bpm: float, beat_times, time_signature: str) -> list:
+    """Put every stem on the same beat grid, as the app does. Stems without notes are left out."""
+    from app.services import quantization_service
+
+    return [
+        quantization_service.run(
+            notes, audio_path=audio, tempo_bpm=tempo_bpm, input_stem=f"{nested}/{name}",
+            reference_beat_times=beat_times, time_signature=time_signature,
+        )
+        for name, notes in stems.items() if notes
+    ]
 
 
 def print_table(results: dict, before: dict) -> None:

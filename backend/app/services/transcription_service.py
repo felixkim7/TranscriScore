@@ -7,6 +7,7 @@ from basic_pitch.inference import predict
 
 from app.config.settings import INTERMEDIATE_DIR, MIDI_DIR, stem_output_dir
 from app.schemas.transcription import NoteEvent
+from app.services import piano_transcription_service
 
 # Raised from Basic Pitch's default (0.5): at 0.5, real piano sustain is frequently
 # split into 2+ back-to-back same-pitch note fragments (the model over-eagerly detects
@@ -56,7 +57,8 @@ def run(
     stem_label: str = "unknown",
     input_stem: Optional[str] = None,
 ) -> List[NoteEvent]:
-    """Transcribe an audio file into note events using Spotify Basic Pitch.
+    """Transcribe an audio file into note events using Spotify Basic Pitch, or Transkun if it's a piano
+    (stem_label "piano_accompaniment", see piano_transcription_service.py).
 
     Writes the resulting MIDI to storage/midi/ and the note events as JSON to
     storage/intermediate/ (so later stages can be re-run without re-transcribing).
@@ -104,6 +106,11 @@ def run(
     """
     audio_path = Path(input_path)
 
+    if stem_label == "piano_accompaniment":
+        note_events = piano_transcription_service.run(input_path)
+        save_notes(note_events, audio_path.stem, input_stem)
+        return note_events
+
     _, midi_data, raw_note_events = predict(audio_path, onset_threshold=ONSET_THRESHOLD)
 
     note_events = [
@@ -131,19 +138,26 @@ def run(
 
     _apply_stem_instrument(midi_to_write, stem_label)
 
+    save_notes(note_events, audio_path.stem, input_stem, midi_to_write)
+    return note_events
+
+
+def save_notes(
+    note_events: List[NoteEvent],
+    stem_name: str,
+    input_stem: Optional[str] = None,
+    midi: Optional[pretty_midi.PrettyMIDI] = None,
+) -> None:
+    """Write one stem's notes to storage/midi/ and storage/intermediate/. midi defaults to exactly these notes."""
     midi_dir = stem_output_dir(MIDI_DIR, input_stem)
     midi_dir.mkdir(parents=True, exist_ok=True)
-    midi_path = midi_dir / f"{audio_path.stem}.mid"
-    midi_to_write.write(str(midi_path))
+    (midi or _to_midi(note_events)).write(str(midi_dir / f"{stem_name}.mid"))
 
     intermediate_dir = stem_output_dir(INTERMEDIATE_DIR, input_stem)
     intermediate_dir.mkdir(parents=True, exist_ok=True)
-    notes_path = intermediate_dir / f"{audio_path.stem}.notes.json"
-    notes_path.write_text(
+    (intermediate_dir / f"{stem_name}.notes.json").write_text(
         json.dumps([note.model_dump() for note in note_events], indent=2)
     )
-
-    return note_events
 
 
 def _remove_harmonic_duplicates(note_events: List[NoteEvent]) -> List[NoteEvent]:
