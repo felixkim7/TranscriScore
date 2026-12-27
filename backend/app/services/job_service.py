@@ -18,7 +18,9 @@ from typing import Dict, List, Optional
 
 from app.config.settings import JOBS_DIR
 from app.schemas.job import (
+    BarCorrection,
     Checkpoint,
+    DetectedBars,
     Job,
     JobStage,
     JobStatus,
@@ -65,6 +67,8 @@ def update_job(
     reference_tempo_bpm: Optional[float] = None,
     reference_beat_times: Optional[List[float]] = None,
     reference_first_beat_scores: Optional[List[float]] = None,
+    detected_bars: Optional[DetectedBars] = None,
+    bar_correction: Optional[BarCorrection] = None,
 ) -> Job:
     job = get_job(job_id)
     if job is None:
@@ -94,6 +98,10 @@ def update_job(
         job.reference_beat_times = reference_beat_times
     if reference_first_beat_scores is not None:
         job.reference_first_beat_scores = reference_first_beat_scores
+    if detected_bars is not None:
+        job.detected_bars = detected_bars
+    if bar_correction is not None:
+        job.bar_correction = bar_correction
     job.updated_at = datetime.now(timezone.utc)
 
     _save(job)

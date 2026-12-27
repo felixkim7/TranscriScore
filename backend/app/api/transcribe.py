@@ -10,13 +10,18 @@ endpoint runs phase 2 (transcription) the first time it's called for a job, and
 phase 3 (quantize/reconcile/render/export) the second time — which phase runs is
 decided from the job's stored Checkpoint, not passed in by the caller, so the
 client can't accidentally run the wrong phase out of order.
+
+/continue also takes an optional BarCorrection as its body (time signature, tempo, first bar line). With one,
+phase 3 can run again on a finished job, to redraw the sheet with other bars.
 """
 
 import traceback
+from typing import Optional
 
 from fastapi import APIRouter, BackgroundTasks, HTTPException
 
 from app.schemas.job import (
+    BarCorrection,
     Checkpoint,
     Job,
     JobResult,
@@ -60,12 +65,15 @@ def get_result(job_id: str) -> JobResult:
 
 
 @router.post("/jobs/{job_id}/continue", response_model=Job)
-def continue_job(job_id: str, background_tasks: BackgroundTasks) -> Job:
+def continue_job(job_id: str, background_tasks: BackgroundTasks, bar_correction: Optional[BarCorrection] = None) -> Job:
     job = job_service.get_job(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail=f"No job found with id {job_id!r}")
 
-    if job.status != JobStatus.AWAITING_REVIEW:
+    redraw = job.status == JobStatus.DONE and bar_correction is not None
+    if bar_correction is not None and job.detected_bars is None:
+        raise HTTPException(status_code=409, detail="This job has no detected bars to correct")
+    if job.status != JobStatus.AWAITING_REVIEW and not redraw:
         raise HTTPException(
             status_code=409,
             detail=f"Job is not awaiting review (status={job.status.value}) - nothing to continue",
@@ -75,7 +83,7 @@ def continue_job(job_id: str, background_tasks: BackgroundTasks) -> Job:
         job = job_service.update_job(job_id, status=JobStatus.PROCESSING, stage=JobStage.TRANSCRIBING)
         background_tasks.add_task(_run_transcription_phase, job_id)
     elif job.checkpoint == Checkpoint.AFTER_TRANSCRIPTION:
-        job = job_service.update_job(job_id, status=JobStatus.PROCESSING, stage=JobStage.QUANTIZING)
+        job = job_service.update_job(job_id, status=JobStatus.PROCESSING, stage=JobStage.QUANTIZING, bar_correction=bar_correction)
         background_tasks.add_task(_run_final_phase, job_id)
     else:
         # Shouldn't happen — AWAITING_REVIEW is only ever set alongside a
@@ -117,6 +125,9 @@ def _run_transcription_phase(job_id: str) -> None:
             checkpoint=Checkpoint.AFTER_TRANSCRIPTION,
             transcription_checkpoint=checkpoint_stems,
             stem_labels=stem_labels,
+            detected_bars=pipeline_service.detect_bars(
+                job.input_audio_path, stem_labels, job.reference_beat_times, job.reference_first_beat_scores
+            ),
         )
     except Exception:  # noqa: BLE001 — job failures must be captured, not crash the worker
         tb = traceback.format_exc()
@@ -146,6 +157,7 @@ def _run_final_phase(job_id: str) -> None:
             reference_tempo_bpm=job.reference_tempo_bpm,
             reference_beat_times=job.reference_beat_times,
             reference_first_beat_scores=job.reference_first_beat_scores,
+            bar_correction=job.bar_correction,
         )
         job_service.update_job(job_id, status=JobStatus.DONE, result=result)
     except Exception:  # noqa: BLE001 — job failures must be captured, not crash the worker

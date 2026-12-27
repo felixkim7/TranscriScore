@@ -8,17 +8,19 @@ bar are. Judging each moment separately lets the bars slip, so this looks at the
        song, the ones that best fit the model's first-beat signal together with where long and many notes start.
     3. to_quarters turns both into what quantization_service needs: the time of every quarter note, counted from a
        bar line, and the time signature.
+The user can correct the time signature, the tempo and the first bar line (quarter_grid's correction).
 
 Tests and scores: docs/experiments/2026-12-27-transkun-and-steady-bars.md.
 """
 
 from collections import Counter
 from dataclasses import dataclass
-from typing import List, Sequence, Tuple
+from typing import List, Optional, Sequence, Tuple
 
 import numpy as np
 
 from app.config.settings import BEAT_MODEL_PATH, BEAT_MODEL_SHA256, BEAT_MODEL_URL
+from app.schemas.job import BarCorrection
 from app.services import preprocessing_service
 
 FPS = 50  # Beat This! gives one value per 20 ms
@@ -29,6 +31,8 @@ MAX_EVIDENCE = 6.0  # log-odds; one very certain moment shouldn't outweigh a who
 HALVES_DIFFER = 1.5  # standard errors between beats 1 and 3 above which two bars of 2 are one bar of 4
 
 METERS = {2: ("2/4", 1.0), 3: ("3/4", 1.0), 4: ("4/4", 1.0), 6: ("6/8", 0.5)}  # beats per bar -> meter, quarters per beat
+# The other way round, for a time signature the user chose: meter -> beats per bar, quarters per beat
+CORRECTED_METERS = {"2/4": (2, 1.0), "3/4": (3, 1.0), "4/4": (4, 1.0), "6/8": (2, 1.5), "9/8": (3, 1.5), "12/8": (4, 1.5)}
 
 
 @dataclass
@@ -99,7 +103,7 @@ def find_beats(beat_logits) -> np.ndarray:
     return np.array(beats[::-1])
 
 
-def find_bars(found: BeatResult, notes: Sequence[Tuple[float, float]]) -> Tuple[int, int]:
+def find_bars(found: BeatResult, notes: Sequence[Tuple[float, float]], per_bars: Sequence[int] = (4, 3, 2)) -> Tuple[int, int]:
     """(beats per bar, index of the first beat that starts a bar). notes: (start, end) in seconds, at least 2 beats."""
     standard = lambda x: (x - x.mean()) / (x.std() + 1e-9)
     beats = np.asarray(found.beat_times)
@@ -109,10 +113,10 @@ def find_bars(found: BeatResult, notes: Sequence[Tuple[float, float]]) -> Tuple[
         near = np.abs(starts[None, :] - beats[:, None]) < 0.12 * np.median(np.diff(beats))
         longest = np.where(near, np.minimum(ends - starts, 4.0), 0.0).max(axis=1)
         signal = signal + standard(longest) + 0.5 * standard(near.sum(axis=1).astype(float))
-    options = [(per_bar, first) for per_bar in (4, 3, 2) for first in range(per_bar)]
+    options = [(per_bar, first) for per_bar in per_bars for first in range(per_bar)]
     fit = lambda o: signal[o[1]::o[0]].mean() * np.sqrt(len(signal[o[1]::o[0]]))
     per_bar, first = max((o for o in options if len(signal) > o[1]), key=fit)
-    if per_bar == 2 and len(signal) >= 16:
+    if per_bar == 2 and 4 in per_bars and len(signal) >= 16:
         one, three = signal[first::4], signal[first + 2::4]
         difference = (one.mean() - three.mean()) / np.sqrt(one.var() / len(one) + three.var() / len(three) + 1e-9)
         if abs(difference) > HALVES_DIFFER:
@@ -120,11 +124,38 @@ def find_bars(found: BeatResult, notes: Sequence[Tuple[float, float]]) -> Tuple[
     return per_bar, first
 
 
-def quarter_grid(found: BeatResult, notes: Sequence[Tuple[float, float]]) -> Tuple[float, np.ndarray, str]:
+def quarter_grid(
+    found: BeatResult, notes: Sequence[Tuple[float, float]], correction: Optional[BarCorrection] = None
+) -> Tuple[float, np.ndarray, str]:
     """(tempo, time of every quarter note from the first bar line on, time signature) for the whole song."""
+    if correction is not None:
+        return _corrected_grid(found, notes, correction)
     per_bar, first = find_bars(found, notes)
     quarters, meter = to_quarters(found.beat_times, found.beat_times[first::per_bar], [start for start, _ in notes])
     return tempo_of(quarters), quarters, meter
+
+
+def _corrected_grid(
+    found: BeatResult, notes: Sequence[Tuple[float, float]], correction: BarCorrection
+) -> Tuple[float, np.ndarray, str]:
+    """quarter_grid() with the user's choices. Choosing exactly what was found gives the same grid as no correction."""
+    beats, scores = np.asarray(found.beat_times), np.asarray(found.first_beat_scores)
+    per_bar, unit = CORRECTED_METERS[correction.time_signature]
+    if correction.time_signature == "6/8" and not splits_in_three(beats, [start for start, _ in notes]):
+        per_bar, unit = 3, 1.0  # the beats found are quarter notes, not dotted ones
+    if correction.tempo == "half" and len(beats) >= 4:
+        keep = find_bars(found, notes)[1] % 2  # so that the bar lines found stay on a beat
+        beats, scores = beats[keep::2], scores[keep::2]
+    elif correction.tempo == "double":
+        between = np.arange(1, len(beats))
+        scores = np.insert(scores, between, scores.min())
+        beats = np.insert(beats, between, (beats[:-1] + beats[1:]) / 2)
+    found = BeatResult(beats.tolist(), scores.tolist())
+    found_per_bar, first = find_bars(found, notes)
+    if found_per_bar != per_bar:
+        first = find_bars(found, notes, (per_bar,))[1]
+    quarters = _quarters(beats, (first + correction.first_bar_shift) % per_bar, per_bar, unit)
+    return tempo_of(quarters), quarters, correction.time_signature
 
 
 def tempo_of(beat_times: Sequence[float]) -> float:
@@ -149,8 +180,13 @@ def to_quarters(beats, downbeats, onsets=()) -> Tuple[np.ndarray, str]:
     # Two beats per bar is 2/4, or 6/8 counted in dotted quarters. The notes in between tell which.
     if per_bar in (2, 3, 4) and splits_in_three(beats, onsets):
         meter, unit = f"{3 * per_bar}/8", 1.5
+    return _quarters(beats, down[0] if down else 0, per_bar, unit), meter
+
+
+def _quarters(beats: np.ndarray, first: int, per_bar: int, unit: float) -> np.ndarray:
+    """Time of every quarter note. first: index of a beat that starts a bar; unit: quarters per beat."""
     # Add beats in front so that beat 0 is a bar line and the first downbeat falls on one too.
-    missing = -(down[0] if down else 0) % per_bar
+    missing = -first % per_bar
     beats = np.concatenate([beats[0] - np.arange(missing, 0, -1) * (beats[1] - beats[0]), beats])
     positions = np.arange(len(beats)) * unit
-    return np.interp(np.arange(0, positions[-1] + 1e-9), positions, beats), meter
+    return np.interp(np.arange(0, positions[-1] + 1e-9), positions, beats)
