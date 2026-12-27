@@ -1,6 +1,6 @@
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Dict, List, Optional
+from typing import Dict, List, Literal, Optional
 
 from pydantic import BaseModel, Field
 
@@ -69,6 +69,24 @@ class TranscriptionCheckpointStem(BaseModel):
     note_count: int
 
 
+TimeSignature = Literal["2/4", "3/4", "4/4", "6/8", "9/8", "12/8"]
+
+
+class DetectedBars(BaseModel):
+    """What beat_service.py found for the whole song, shown to the user so they can correct it."""
+
+    tempo_bpm: float  # quarter notes per minute
+    time_signature: TimeSignature
+
+
+class BarCorrection(BaseModel):
+    """The user's correction of DetectedBars. tempo and first_bar_shift count from what was found."""
+
+    time_signature: TimeSignature
+    tempo: Literal["half", "as_found", "double"] = "as_found"
+    first_bar_shift: int = Field(default=0, ge=0, le=3)  # beats that the bar lines move later
+
+
 class Job(BaseModel):
     job_id: str
     status: JobStatus = JobStatus.PENDING
@@ -105,6 +123,9 @@ class Job(BaseModel):
     # One per beat: how much it sounds like the first beat of a bar (see beat_service.py). The final phase needs
     # it together with the notes to place the bar lines. None on older jobs, which then stay in 4/4 as before.
     reference_first_beat_scores: Optional[List[float]] = None
+    # Set once the notes are known. None when no steady rhythm was found and on older jobs: nothing to correct then.
+    detected_bars: Optional[DetectedBars] = None
+    bar_correction: Optional[BarCorrection] = None
 
     # Set from POST /upload's form fields (see app/api/upload.py) when the
     # user indicates this recording has only one instrument/voice, so Demucs

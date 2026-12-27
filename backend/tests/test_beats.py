@@ -7,7 +7,8 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from app.services.beat_service import FPS, find_bars, from_logits, to_quarters
+from app.schemas.job import BarCorrection
+from app.services.beat_service import FPS, BeatResult, find_bars, from_logits, quarter_grid, to_quarters
 
 
 def test_waltz_that_slows_down():
@@ -39,7 +40,37 @@ def test_time_signature():
     assert to_quarters(beats, beats[::2], onsets=np.arange(1.0, 11.0, 0.75))[1] == "2/4"
 
 
+def test_user_correction():
+    """A song in 4/4 at 120 bpm whose bars start on beat 1, played in eighth notes."""
+    beats = np.arange(1.0, 33.0, 0.5)
+    found = BeatResult(beats.tolist(), [3.0 if i % 4 == 1 else -3.0 for i in range(len(beats))])
+    notes = [(t, t + 0.2) for t in np.arange(1.0, 32.0, 0.25)]
+    grid = lambda **choice: quarter_grid(found, notes, BarCorrection(**{"time_signature": "4/4", **choice}))
+    bar_line = lambda quarters, per_bar, beat=1: any(np.isclose(quarters[::per_bar], beats[beat]))
+
+    tempo, quarters, meter = quarter_grid(found, notes)
+    same = grid()
+    assert (tempo, meter) == (same[0], same[2]) == (120, "4/4") and np.array_equal(quarters, same[1])
+    assert bar_line(quarters, 4)
+
+    moved = grid(first_bar_shift=1)[1]
+    assert not bar_line(moved, 4) and bar_line(moved, 4, beat=2)
+    tempo, quarters, _ = grid(tempo="half")
+    # Each bar now covers two of the old ones, so it can start at either.
+    assert np.isclose(tempo, 60) and (bar_line(quarters, 4) or bar_line(quarters, 4, beat=5))
+    tempo, quarters, _ = grid(tempo="double")
+    assert np.isclose(tempo, 240) and bar_line(quarters, 4)
+    assert grid(time_signature="2/4")[2] == "2/4" and bar_line(grid(time_signature="2/4")[1], 2)
+    # Eighth notes between the beats: the beats are quarters, so a 6/8 bar holds three of them.
+    tempo, quarters, meter = grid(time_signature="6/8")
+    assert meter == "6/8" and np.isclose(tempo, 120)
+    # Three notes per beat: the beats are dotted quarters, so there are 1.5 quarters in each.
+    notes = [(t, t + 0.1) for t in np.arange(1.0, 32.0, 0.5 / 3)]
+    assert np.isclose(quarter_grid(found, notes, BarCorrection(time_signature="6/8"))[0], 180)
+
+
 if __name__ == "__main__":
     test_waltz_that_slows_down()
     test_time_signature()
+    test_user_correction()
     print("passed")

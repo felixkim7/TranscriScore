@@ -73,6 +73,7 @@ def download_export(job_id: str, format: str, stem: str | None = Query(default=N
         path=file_path,
         media_type=MEDIA_TYPES.get(format, "application/octet-stream"),
         filename=download_name,
+        headers={"Cache-Control": "no-cache"},  # the sheet can be redrawn under the same address
     )
 
 

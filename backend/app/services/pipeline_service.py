@@ -86,7 +86,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 
 from app.config.settings import DEMUCS_MODEL, DEMUCS_STEM_NAMES, MUSICXML_STEMS_DIR, STEMS_DIR, stem_output_dir
-from app.schemas.job import JobStage
+from app.schemas.job import BarCorrection, DetectedBars, JobStage
 from app.schemas.transcription import NoteEvent, QuantizationResult
 from app.services import (
     beat_service,
@@ -434,6 +434,36 @@ def run_transcription_phase(
     return stem_labels
 
 
+def detect_bars(
+    input_audio_path: str,
+    stem_labels: Dict[str, str],
+    reference_beat_times: Optional[List[float]],
+    reference_first_beat_scores: Optional[List[float]],
+) -> Optional[DetectedBars]:
+    """The tempo and time signature run_final_phase() will use, so the user can correct them first.
+    None if beat_service found no steady rhythm."""
+    if not reference_beat_times or not reference_first_beat_scores:
+        return None
+    transcriptions = _load_transcriptions(input_audio_path, stem_labels)
+    tempo_bpm, _, time_signature = beat_service.quarter_grid(
+        beat_service.BeatResult(reference_beat_times, reference_first_beat_scores),
+        _pitched_note_times(transcriptions, stem_labels),
+    )
+    return DetectedBars(tempo_bpm=tempo_bpm, time_signature=time_signature)
+
+
+def _load_transcriptions(input_audio_path: str, stem_labels: Dict[str, str]) -> Dict[str, List[NoteEvent]]:
+    input_stem = Path(input_audio_path).stem
+    return {name: transcription_service.load_note_events(name, input_stem=input_stem) for name in stem_labels}
+
+
+def _pitched_note_times(
+    transcriptions: Dict[str, List[NoteEvent]], stem_labels: Dict[str, str]
+) -> List[Tuple[float, float]]:
+    """(start, end) of every note except drums, which beat_service uses to place the bar lines."""
+    return [(n.onset, n.offset) for name, notes in transcriptions.items() if stem_labels[name] != "drums" for n in notes]
+
+
 def run_final_phase(
     input_audio_path: str,
     stem_labels: Dict[str, str],
@@ -443,6 +473,7 @@ def run_final_phase(
     reference_tempo_bpm: Optional[float] = None,
     reference_beat_times: Optional[List[float]] = None,
     reference_first_beat_scores: Optional[List[float]] = None,
+    bar_correction: Optional[BarCorrection] = None,
 ) -> dict:
     """Phase 3: quantize -> reconcile tempo -> render MusicXML -> export.
     Assumes phases 1 and 2 already ran (separation + transcription).
@@ -462,6 +493,9 @@ def run_final_phase(
     With it and the notes, beat_service decides the time signature and where the
     bars start. Without it (jobs from before it existed) the sheet is in 4/4 and
     its first bar starts at the first beat.
+
+    bar_correction: the user's choice of time signature, tempo and first bar line. Needs the scores above.
+    This phase can run again on a finished job with another one: it only reads what phases 1 and 2 saved.
 
     stem_labels: stem_name -> stem_label, as returned by run_transcription_phase()
     (and persisted on the Job in between) — needed to reload each stem's note
@@ -501,16 +535,14 @@ def run_final_phase(
         # have used, so every stem still shares ONE detection.
         reference_tempo_bpm, reference_beat_times, reference_first_beat_scores = _find_beats(input_audio_path)
 
-    transcriptions: Dict[str, List[NoteEvent]] = {
-        stem_name: transcription_service.load_note_events(stem_name, input_stem=input_stem)
-        for stem_name in stem_labels
-    }
+    transcriptions = _load_transcriptions(input_audio_path, stem_labels)
 
     time_signature = quantization_service.DEFAULT_TIME_SIGNATURE
     if reference_first_beat_scores:
         reference_tempo_bpm, reference_beat_times, time_signature = beat_service.quarter_grid(
             beat_service.BeatResult(reference_beat_times, reference_first_beat_scores),
-            [(n.onset, n.offset) for name, notes in transcriptions.items() if stem_labels[name] != "drums" for n in notes],
+            _pitched_note_times(transcriptions, stem_labels),
+            bar_correction,
         )
     print(f"Whole song: {reference_tempo_bpm:.2f} BPM, {time_signature}")
 
