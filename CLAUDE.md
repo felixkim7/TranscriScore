@@ -191,20 +191,18 @@ changing a stage it covers, since several obvious ideas were already tried and r
 Write new entries there, not here; keep only open items in this list.
 
 Check any change to transcription, quantization or notation with `backend/eval/score.py`
-(the `/score` skill), then by listening.
+(the `/score` skill), then by listening. Write the hypothesis and pass criteria in
+`docs/experiments/` before the code.
 
-- [ ] **Held notes are struck again** - `musicxml_service.py` cuts a held note wherever another
-      note starts or stops and writes the pieces without ties.
 - [ ] **Beat tracking fails on expressive playing** (rubato), so the whole sheet is misplaced.
 - [ ] **Time signature is always 4/4**, so the bars are wrong for 3/4, 6/8, etc.
 - [ ] **Note ends are unreliable** in Basic Pitch's output, so written lengths are too.
 - [ ] Q3. **Export quality** - PDF/PNG/SVG alongside MSCZ (same `export_service.py` pattern),
       clearer errors if MuseScore CLI fails or isn't at `MUSESCORE_PATH`, cleanup of
       intermediate files.
-- [ ] Dense passages lose about 5% of notes to the octave limit per staff.
+- [ ] The octave limit per staff drops about 7% of the notes (14% on the worst test clip).
 - [ ] Legato phrases across different pitches are not merged.
-- [ ] Drums: only one voice is written when several hit together; snare vs. hi-hat is the least
-      reliable call.
+- [ ] Drums: snare vs. hi-hat is the least reliable call.
 - [ ] Beat detection on the `other` stem is unreliable by itself.
 - [ ] `job_service.py` is not safe with several writers, and CORS is wide open. Fix both before
       any real deployment.

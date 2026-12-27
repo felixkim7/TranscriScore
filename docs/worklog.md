@@ -4,11 +4,21 @@ What was done, why, and how it was checked. Moved out of `CLAUDE.md` so that fil
 short enough to load every session. Open items stay in `CLAUDE.md`'s Quality backlog.
 Newest entry first; everything from "Moved from CLAUDE.md" down is the original text, unchanged.
 
+## 2026-12-27: Held notes are tied, repeated notes are kept
+
+`musicxml_service.py` struck a held note again wherever another note started or stopped, and merged
+a note repeated with no gap into one long note. Each segment now records which pitches are held
+over; those are tied, and pieces are merged only if nothing was struck between them. Average
+`beat` rose from 42.2 to 53.2. Average `length` fell from 37.2 to 31.7, as predicted: the cuts had
+hidden the fact that Basic Pitch lets notes ring too long. Also fixed how `eval/score.py` reads a
+tie on one note of a chord. The baseline now holds the new scores. Details and per-clip numbers:
+`docs/experiments/2026-12-27-held-note-ties.md`.
+
 ## 2026-12-27: Scoring baseline
 
 Added `backend/eval/`, which scores the app's output against real sheet music. No app code
-changed. Six clips: `sample2` plus five 45-second piano recordings from ASAP/MAESTRO, chosen to
-cover 3/4, 6/8, pickups and rubato. Running the app twice gave identical scores, so any change
+changed. The numbers below are from before the tie fix above. Six clips: `sample2` plus five
+45-second piano recordings from ASAP/MAESTRO, chosen to cover 3/4, 6/8, pickups and rubato. Running the app twice gave identical scores, so any change
 in the numbers comes from a code change. Column meanings are at the top of `eval/score.py`.
 
 | clip | notes | +end | beat | bar | length |

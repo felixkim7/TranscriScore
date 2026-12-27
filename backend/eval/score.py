@@ -76,7 +76,7 @@ def read_score(path) -> dict:
             for single in getattr(element, "notes", [element]):
                 if not hasattr(single, "pitch"):
                     continue  # unpitched percussion
-                pitch, tie = int(single.pitch.midi), single.tie or element.tie
+                pitch, tie = int(single.pitch.midi), single.tie
                 held = open_ties.get(pitch)
                 if tie and tie.type in ("stop", "continue") and held and abs(held[0] + held[2] - start) < 1e-3:
                     held[2] += length
@@ -238,7 +238,7 @@ def check() -> None:
     cut = score_played(played, [[s, s + 0.1, p] for s, e, p in played])
     assert round(cut["notes"]) == 100 and round(cut["+end"]) == 0, cut
 
-    from music21 import note, stream, tie
+    from music21 import chord, note, stream, tie
     import tempfile
 
     part, tied = stream.Part(), [note.Note(60, quarterLength=1), note.Note(60, quarterLength=1)]
@@ -249,6 +249,15 @@ def check() -> None:
         path = Path(folder) / "t.musicxml"
         stream.Score([part]).write("musicxml", fp=str(path))
         assert read_score(path)["notes"] == [[0.0, 60, 2.0], [2.0, 60, 1.0], [3.0, 62, 1.0]], read_score(path)
+
+    # One note of a chord held over while the other is struck again: only the first is one long note.
+    first, second = [[note.Note(p, quarterLength=1) for p in (60, 64)] for _ in range(2)]
+    first[0].tie, second[0].tie = tie.Tie("start"), tie.Tie("stop")
+    part = stream.Part([chord.Chord(first), chord.Chord(second)])
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder) / "t.musicxml"
+        stream.Score([part]).write("musicxml", fp=str(path))
+        assert read_score(path)["notes"] == [[0.0, 60, 2.0], [0.0, 64, 1.0], [1.0, 64, 1.0]], read_score(path)
     print("check passed")
 
 
